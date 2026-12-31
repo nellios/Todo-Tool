@@ -11,6 +11,7 @@ internal sealed class Desktop : Application
     private readonly Store store;
     private readonly List<Card> cards;
     private readonly List<CardWindow> windows = [];
+    private readonly List<OverflowTab> overflowTabs = [];
     private readonly Forms.NotifyIcon tray = new();
     private readonly Forms.ContextMenuStrip menu = new();
     private readonly DispatcherTimer saveDelay = new() { Interval = TimeSpan.FromMilliseconds(350) };
@@ -21,7 +22,7 @@ internal sealed class Desktop : Application
     private long nextAlert;
     private CardWindow? recent;
     internal bool Exiting { get; private set; }
-    internal bool MenuOpen => menu.Visible;
+    internal bool MenuOpen => menu.Visible || overflowTabs.Any(tab => tab.MenuOpen);
 
     [STAThread]
     public static int Main()
@@ -137,6 +138,7 @@ internal sealed class Desktop : Application
 
     private void HideAll()
     {
+        foreach (var tab in overflowTabs) tab.CloseMenu();
         foreach (var window in windows) window.Conceal();
     }
 
@@ -156,14 +158,34 @@ internal sealed class Desktop : Application
 
     internal void Arrange()
     {
+        foreach (var tab in overflowTabs) tab.Retire();
+        overflowTabs.Clear();
         foreach (var window in windows.Where(window => !window.Docked)) window.Position(window.Area, null);
         var groups = windows.Where(window => window.Docked).GroupBy(window => (window.Area, window.Model.Edge));
         foreach (var group in groups)
         {
             var ordered = group.OrderBy(window => window.Model.Anchor).ToArray();
-            var slots = DockLayout.Arrange(group.Key.Area, group.Key.Edge, ordered.Select(window => window.Model.Anchor).ToArray());
-            for (int index = 0; index < ordered.Length; index++)
-                ordered[index].Position(group.Key.Area, slots[index]);
+            var (area, edge) = group.Key;
+            var slots = DockLayout.Arrange(area, edge, ordered.Select(window => window.Model.Anchor).ToArray());
+            var overflow = DockLayout.OverflowGroups(ordered, slots.Length, window => window.Model.Pinned).ToArray();
+            int singles = slots.Length - overflow.Length;
+            for (int index = 0; index < singles; index++)
+                ordered[index].Position(area, slots[index], overflow.Length > 0);
+
+            int next = singles;
+            foreach (var members in overflow)
+            {
+                var slot = slots[next++];
+                if (members.Length == 1)
+                {
+                    members[0].Position(area, slot, true);
+                    continue;
+                }
+                var tab = new OverflowTab(this, members, area, edge, slot);
+                overflowTabs.Add(tab);
+                foreach (var window in members) window.Position(area, slot, true, tab);
+                tab.Refresh();
+            }
         }
     }
 
@@ -196,6 +218,7 @@ internal sealed class Desktop : Application
     {
         ticks++;
         foreach (var window in windows) window.Pulse(ticks % 10 == 0);
+        foreach (var tab in overflowTabs) Native.Restore(tab, tab.Topmost);
         if (saveFailed && ticks % 5 == 0) Save();
         if (Environment.TickCount64 < nextAlert) return;
         DateTime now = DateTime.Now;

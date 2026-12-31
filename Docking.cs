@@ -7,7 +7,10 @@ public partial class CardWindow
     private readonly DispatcherTimer hideDelay = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly DispatcherTimer openDelay = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private EdgeTab? tab;
+    private OverflowTab? overflow;
+    private int inset;
     private bool folded;
+    internal bool Folded => folded;
     private bool sliding;
     private bool moving;
     private bool menuOpen;
@@ -55,7 +58,7 @@ public partial class CardWindow
 
     internal void ShowCard()
     {
-        if (folded) Reveal();
+        if (folded || sliding) Reveal();
         else if (!IsVisible) Show();
         ApplyLayer();
         ScheduleFold();
@@ -69,6 +72,7 @@ public partial class CardWindow
         tab?.Hide();
         Hide();
         folded = false;
+        overflow?.Refresh();
     }
 
     internal void ApplyLayer()
@@ -113,16 +117,36 @@ public partial class CardWindow
         Model.Top = rect.Top;
         Model.Width = rect.Width / area.Scale;
         Model.Height = rect.Height / area.Scale;
-        Model.Edge = DockLayout.Snap(area, rect.Left, rect.Top, rect.Right);
+        int range = area.Pixels(12);
+        bool retained = inset > 0 && Model.Edge switch
+        {
+            Edge.Left => rect.Left <= area.Left + inset + range,
+            Edge.Right => rect.Right >= area.Right - inset - range,
+            Edge.Top => rect.Top <= area.Top + inset + range,
+            _ => false
+        };
+        if (!retained) Model.Edge = DockLayout.Snap(area, rect.Left, rect.Top, rect.Right);
         Model.Anchor = Model.Edge == Edge.Top ? (rect.Left + rect.Width / 2d - area.Left) / area.Width
             : (rect.Top + rect.Height / 2d - area.Top) / area.Height;
         desktop.Arrange();
         desktop.Save();
     }
 
-    internal void Position(WorkArea area, Slot? slot)
+    internal void Position(WorkArea area, Slot? slot, bool crowded = false, OverflowTab? shared = null)
     {
         if (moving) return;
+        overflow = shared;
+        openDelay.Stop();
+        if (slot == null || shared != null)
+        {
+            tab?.Retire();
+            tab = null;
+            if (slot == null && (folded || sliding))
+            {
+                StopMotion();
+                Reveal();
+            }
+        }
         int width = Math.Min(area.Width, area.Pixels(Math.Max(MinWidth, Model.Width)));
         int height = Math.Min(area.Height, area.Pixels(Math.Max(MinHeight, Model.Height)));
         int left = Model.Left ?? area.Left + (area.Width - width) / 2;
@@ -133,22 +157,19 @@ public partial class CardWindow
             bool horizontal = Model.Edge == Edge.Top;
             if (horizontal) left = area.Left + center - width / 2;
             else top = area.Top + center - height / 2;
-            EnsureTab();
-            int thickness = area.Pixels(30);
-            int tabLeft = horizontal ? area.Left + place.Offset : Model.Edge == Edge.Left ? area.Left : area.Right - thickness;
-            int tabTop = horizontal ? area.Top : area.Top + place.Offset;
-            Native.Place(tab!, tabLeft, tabTop, horizontal ? place.Length : thickness, horizontal ? thickness : place.Length);
-            RefreshTab();
+            if (shared == null)
+            {
+                EnsureTab();
+                tab!.Place(area, Model.Edge, place);
+                RefreshTab();
+                if (folded) ShowTab();
+            }
         }
-        else if (tab != null)
-        {
-            if (folded || sliding) Reveal();
-            tab.Close();
-            tab = null;
-        }
-        if (Model.Edge == Edge.Left) left = area.Left;
-        if (Model.Edge == Edge.Right) left = area.Right - width;
-        if (Model.Edge == Edge.Top) top = area.Top;
+        int space = Model.Edge == Edge.Top ? area.Height - height : area.Width - width;
+        inset = crowded ? Math.Min(area.Pixels(DockLayout.Thickness), space) : 0;
+        if (Model.Edge == Edge.Left) left = area.Left + inset;
+        if (Model.Edge == Edge.Right) left = area.Right - width - inset;
+        if (Model.Edge == Edge.Top) top = area.Top + inset;
         left = Math.Clamp(left, area.Left, area.Right - width);
         top = Math.Clamp(top, area.Top, area.Bottom - height);
         Model.Left = left;
@@ -208,15 +229,24 @@ public partial class CardWindow
 
     private void Fold()
     {
-        if (tab == null) return;
+        if (!Docked) return;
         SlideCard(true, () =>
         {
-            if (Busy || IsMouseOver || tab == null) { Reveal(); return; }
+            if (Busy || IsMouseOver || !Docked) { Reveal(); return; }
             folded = true;
             Hide();
+            ShowTab();
+        });
+    }
+
+    private void ShowTab()
+    {
+        if (overflow != null) overflow.Refresh();
+        else if (tab != null)
+        {
             tab.Show();
             Native.Layer(tab, Model.Pinned);
-        });
+        }
     }
 
     internal void Reveal()
@@ -226,6 +256,7 @@ public partial class CardWindow
         tab?.Hide();
         bool animate = folded || sliding;
         folded = false;
+        overflow?.Refresh();
         if (!IsVisible) Show();
         Native.Layer(this, Model.Pinned);
         if (animate) SlideCard(false, ScheduleFold);

@@ -213,6 +213,7 @@ public partial class CardWindow : Window
     {
         Model.Pinned = !Model.Pinned;
         ApplyLayer();
+        if (overflow != null) desktop.Arrange();
         Changed();
     }
 

@@ -1,22 +1,24 @@
 using System.Globalization;
 using System.Windows.Automation;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media.Animation;
 
 namespace Todo;
 
-internal sealed class EdgeTab : Window
+internal class EdgeTab : Window
 {
     private static readonly DependencyProperty ThicknessValue = DependencyProperty.Register(
         "TrackSize", typeof(double), typeof(EdgeTab), new FrameworkPropertyMetadata(6d, FrameworkPropertyMetadataOptions.AffectsRender));
     private static readonly DependencyProperty FillValue = DependencyProperty.Register(
         "FillRatio", typeof(double), typeof(EdgeTab), new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
     private Progress progress;
-    private Color tone;
+    private Color tone = Colors.RoyalBlue;
     private string symbol = "";
     private bool dark;
     private bool showProgress;
     private bool horizontal;
     private bool left;
+    protected bool Retired { get; private set; }
 
     internal EdgeTab()
     {
@@ -29,6 +31,22 @@ internal sealed class EdgeTab : Window
         Cursor = Cursors.Hand;
         MouseEnter += (_, _) => Animate(ThicknessValue, 8, 140);
         MouseLeave += (_, _) => Animate(ThicknessValue, 6, 140);
+        Closing += (_, args) => args.Cancel = !Retired && Application.Current is Desktop { Exiting: false };
+    }
+
+    internal void Retire()
+    {
+        Retired = true;
+        Close();
+    }
+
+    internal void Place(WorkArea area, Edge edge, Slot slot)
+    {
+        horizontal = edge == Edge.Top;
+        int thickness = area.Pixels(DockLayout.Thickness);
+        int tabLeft = horizontal ? area.Left + slot.Offset : edge == Edge.Left ? area.Left : area.Right - thickness;
+        int tabTop = horizontal ? area.Top : area.Top + slot.Offset;
+        Native.Place(this, tabLeft, tabTop, horizontal ? slot.Length : thickness, horizontal ? thickness : slot.Length);
     }
 
     private void Animate(DependencyProperty property, double target, int duration)
@@ -40,7 +58,6 @@ internal sealed class EdgeTab : Window
     internal void Update(Card card, string icon, Color color, bool isDark)
     {
         var value = card.Measure(DateTime.Now);
-        horizontal = card.Edge == Edge.Top;
         left = card.Edge == Edge.Left;
         symbol = icon;
         dark = isDark;
@@ -75,8 +92,9 @@ internal sealed class EdgeTab : Window
         var frost = new LinearGradientBrush(Mix(baseColor, tone, .04), Mix(baseColor, tone, .13), 60) { Opacity = .93 };
         var outline = new SolidColorBrush(IsMouseOver ? tone : Colors.White) { Opacity = dark ? .38 : .87 };
         drawing.DrawRoundedRectangle(frost, new Pen(outline, 1), Pill(0), radius, radius);
-        bool compact = length < 52;
-        if (!compact)
+        if (symbol.Length == 0) return;
+        bool compact = length < DockLayout.MinimumLength - 1;
+        if (!compact || !showProgress)
         {
             var text = new FormattedText(symbol, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
                 new Typeface("Segoe Fluent Icons"), 15, new SolidColorBrush(tone), VisualTreeHelper.GetDpi(this).PixelsPerDip);
@@ -113,4 +131,80 @@ internal sealed class EdgeTab : Window
         byte Blend(byte start, byte end) => (byte)(start + (end - start) * ratio);
         return Color.FromRgb(Blend(first.R, second.R), Blend(first.G, second.G), Blend(first.B, second.B));
     }
+}
+
+internal sealed class OverflowTab : EdgeTab
+{
+    private readonly CardWindow[] members;
+    private readonly ContextMenu chooser = new();
+    private readonly TextBlock count = new() { Foreground = Brushes.RoyalBlue, FontWeight = FontWeights.SemiBold };
+    internal bool MenuOpen => chooser.IsOpen;
+
+    internal OverflowTab(Desktop desktop, CardWindow[] members, WorkArea area, Edge edge, Slot slot)
+    {
+        this.members = members;
+        Content = new Viewbox { Child = count, Margin = new Thickness(4), StretchDirection = StretchDirection.DownOnly };
+        bool pinned = members.Any(window => window.Model.Pinned);
+        Native.Hook(this, () => pinned, desktop.QueueLayout);
+        Place(area, edge, slot);
+        Native.Layer(this, pinned);
+        chooser.PlacementTarget = this;
+        chooser.Placement = edge switch
+        {
+            Edge.Left => PlacementMode.Right,
+            Edge.Right => PlacementMode.Left,
+            _ => PlacementMode.Bottom
+        };
+        chooser.MaxHeight = Math.Min(440, area.Height / area.Scale * .75);
+        MouseLeftButtonUp += (_, _) => OpenMenu();
+        KeyDown += (_, args) =>
+        {
+            if (args.Key is Key.Enter or Key.Space) OpenMenu();
+        };
+        Closed += (_, _) => CloseMenu();
+    }
+
+    internal void Refresh()
+    {
+        if (Retired) return;
+        int folded = members.Count(window => window.Folded);
+        if (folded == 0)
+        {
+            CloseMenu();
+            Hide();
+            return;
+        }
+        count.Text = $"+{folded}";
+        string label = $"选择卡片（{folded} 张）";
+        AutomationProperties.SetName(this, label);
+        ToolTip = label;
+        if (IsVisible) return;
+        Show();
+        Native.Layer(this, Topmost);
+    }
+
+    private void OpenMenu()
+    {
+        if (!IsVisible || MenuOpen || Retired) return;
+        chooser.Items.Clear();
+        for (int index = 0; index < members.Length; index++)
+        {
+            var window = members[index];
+            if (!window.Folded) continue;
+            var item = new MenuItem
+            {
+                Header = new TextBlock { Text = $"{index + 1}. {window.Model.Name}", MaxWidth = 280, TextTrimming = TextTrimming.CharacterEllipsis },
+                ToolTip = window.Model.Name,
+                MinHeight = 32
+            };
+            item.Click += (_, _) =>
+            {
+                if (!Retired && window.Folded) window.Reveal();
+            };
+            chooser.Items.Add(item);
+        }
+        chooser.IsOpen = true;
+    }
+
+    internal void CloseMenu() => chooser.IsOpen = false;
 }
