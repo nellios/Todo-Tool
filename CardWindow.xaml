@@ -10,7 +10,6 @@
     </WindowChrome.WindowChrome>
     <Window.Resources>
         <FontFamily x:Key="Symbols">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
-        <DropShadowEffect x:Key="TimePopupShadow" BlurRadius="20" ShadowDepth="3" Opacity="0.2"/>
         <Style TargetType="ScrollBar">
             <Setter Property="Width" Value="9"/>
             <Setter Property="Template">
@@ -84,15 +83,26 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style TargetType="{x:Type DatePickerTextBox}">
+        <Style x:Key="TaskDateText" TargetType="{x:Type DatePickerTextBox}">
+            <Setter Property="FontSize" Value="14"/>
             <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="Padding" Value="9,0"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="DatePickerTextBox">
+                        <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="TaskCalendarDay" TargetType="{x:Type CalendarDayButton}">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="FontSize" Value="13"/>
             <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
@@ -109,9 +119,86 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsToday" Value="True"><Setter TargetName="Day" Property="BorderBrush" Value="{DynamicResource Tone}"/></Trigger>
-                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Day" Property="Background" Value="{DynamicResource Tone}"/><Setter Property="Foreground" Value="White"/></Trigger>
+                            <Trigger Property="IsInactive" Value="True"><Setter Property="Foreground" Value="{DynamicResource Muted}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Day" Property="Background" Value="{DynamicResource Solid}"/><Setter Property="Foreground" Value="White"/></Trigger>
                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Day" Property="BorderBrush" Value="{DynamicResource Tone}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Day" Property="BorderBrush" Value="{DynamicResource Tone}"/><Setter TargetName="Day" Property="BorderThickness" Value="2"/></Trigger>
                             <Trigger Property="IsBlackedOut" Value="True"><Setter Property="Opacity" Value="0.35"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TaskCalendarMonth" TargetType="CalendarButton">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="Margin" Value="2"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CalendarButton">
+                        <Border x:Name="Month" CornerRadius="7" Background="Transparent" BorderThickness="1" BorderBrush="Transparent" Padding="6,12">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsInactive" Value="True"><Setter Property="Foreground" Value="{DynamicResource Muted}"/></Trigger>
+                            <Trigger Property="HasSelectedDays" Value="True"><Setter TargetName="Month" Property="Background" Value="{DynamicResource Solid}"/><Setter Property="Foreground" Value="White"/></Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Month" Property="BorderBrush" Value="{DynamicResource Tone}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Month" Property="BorderBrush" Value="{DynamicResource Tone}"/><Setter TargetName="Month" Property="BorderThickness" Value="2"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".35"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TaskCalendarNavigation" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Navigation" CornerRadius="7" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Navigation" Property="Background" Value="{DynamicResource Tint}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Navigation" Property="BorderBrush" Value="{DynamicResource Tone}"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Navigation" Property="Opacity" Value=".65"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".35"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TaskCalendarItem" TargetType="CalendarItem">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CalendarItem">
+                            <ControlTemplate.Resources>
+                                <DataTemplate x:Key="{x:Static CalendarItem.DayTitleTemplateResourceKey}">
+                                    <TextBlock Text="{Binding}" Foreground="{DynamicResource Muted}" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </DataTemplate>
+                            </ControlTemplate.Resources>
+                        <Grid x:Name="PART_Root">
+                            <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+                                <Button x:Name="PART_PreviousButton" Style="{StaticResource TaskCalendarNavigation}" FontFamily="{StaticResource Symbols}" Content="&#xE76B;" ToolTip="上一页"/>
+                                <Button x:Name="PART_HeaderButton" Grid.Column="1" Style="{StaticResource TaskCalendarNavigation}" FontWeight="SemiBold"/>
+                                <Button x:Name="PART_NextButton" Grid.Column="2" Style="{StaticResource TaskCalendarNavigation}" FontFamily="{StaticResource Symbols}" Content="&#xE76C;" ToolTip="下一页"/>
+                            </Grid>
+                            <Grid x:Name="PART_MonthView" Grid.Row="1">
+                                <Grid.RowDefinitions><RowDefinition Height="26"/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            </Grid>
+                            <Grid x:Name="PART_YearView" Grid.Row="1" MinHeight="218" Visibility="Collapsed">
+                                <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            </Grid>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding DisplayMode,RelativeSource={RelativeSource AncestorType=Calendar}}" Value="Year"><Setter TargetName="PART_MonthView" Property="Visibility" Value="Collapsed"/><Setter TargetName="PART_YearView" Property="Visibility" Value="Visible"/></DataTrigger>
+                            <DataTrigger Binding="{Binding DisplayMode,RelativeSource={RelativeSource AncestorType=Calendar}}" Value="Decade"><Setter TargetName="PART_MonthView" Property="Visibility" Value="Collapsed"/><Setter TargetName="PART_YearView" Property="Visibility" Value="Visible"/></DataTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -121,18 +208,49 @@
             <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
             <Setter Property="Background" Value="{DynamicResource Sheet}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-            <Style.Resources>
-                <Style TargetType="{x:Type CalendarDayButton}" BasedOn="{StaticResource TaskCalendarDay}"/>
-            </Style.Resources>
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="CalendarDayButtonStyle" Value="{StaticResource TaskCalendarDay}"/>
+            <Setter Property="CalendarButtonStyle" Value="{StaticResource TaskCalendarMonth}"/>
+            <Setter Property="CalendarItemStyle" Value="{StaticResource TaskCalendarItem}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Calendar">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="8">
+                            <CalendarItem x:Name="PART_CalendarItem" Style="{TemplateBinding CalendarItemStyle}"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="TaskDate" TargetType="DatePicker">
             <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
             <Setter Property="Background" Value="{DynamicResource Field}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-            <Setter Property="Padding" Value="2"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="FontSize" Value="14"/>
             <Setter Property="MinWidth" Value="0"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
             <Setter Property="CalendarStyle" Value="{StaticResource TaskCalendar}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="DatePicker">
+                        <Grid x:Name="PART_Root">
+                            <Border x:Name="DateBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="7">
+                                <DockPanel>
+                                    <Button x:Name="PART_Button" DockPanel.Dock="Right" Style="{StaticResource Glyph}" Content="&#xE787;" Margin="1" ToolTip="打开日历"/>
+                                    <DatePickerTextBox x:Name="PART_TextBox" Style="{StaticResource TaskDateText}"/>
+                                </DockPanel>
+                            </Border>
+                            <Popup x:Name="PART_Popup" Placement="Bottom" PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}" VerticalOffset="5" StaysOpen="False" AllowsTransparency="True"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="DateBorder" Property="BorderBrush" Value="{DynamicResource Tone}"/></Trigger>
+                            <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="DateBorder" Property="BorderBrush" Value="{DynamicResource Tone}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="WheelItem" TargetType="ListBoxItem">
             <Setter Property="Height" Value="30"/>
@@ -156,6 +274,7 @@
             </Setter>
         </Style>
         <Style x:Key="TimeWheel" TargetType="ListBox">
+            <Setter Property="FontSize" Value="14"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Padding" Value="0"/>
@@ -166,6 +285,16 @@
             <Setter Property="VirtualizingPanel.IsVirtualizing" Value="False"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="ItemContainerStyle" Value="{StaticResource WheelItem}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False" Padding="0"
+                                      CanContentScroll="False" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
@@ -375,7 +504,7 @@
                     </DockPanel>
                     <DockPanel DockPanel.Dock="Bottom" LastChildFill="False" Margin="0,9,0,0">
                         <Button x:Name="Remove" Content="删除" Foreground="{DynamicResource Danger}" Click="DeleteClick"/>
-                        <Button DockPanel.Dock="Right" Foreground="White" Background="{DynamicResource Solid}" Padding="16,7" Content="保存" Click="SaveClick"/>
+                        <Button x:Name="SaveButton" DockPanel.Dock="Right" Foreground="White" Background="{DynamicResource Solid}" Padding="16,7" Content="保存" Click="SaveClick"/>
                         <Button DockPanel.Dock="Right" Content="取消" Margin="0,0,9,0" Click="Cancel"/>
                     </DockPanel>
                     <TextBlock DockPanel.Dock="Bottom" x:Name="Error" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" FontSize="12"/>
@@ -395,8 +524,7 @@
                                                       Unchecked="DeadlineToggle" Margin="8,0,0,0" VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </DockPanel>
-                                    <Border x:Name="DateFieldFrame" Background="{DynamicResource Field}" BorderBrush="{DynamicResource Line}"
-                                            BorderThickness="1" CornerRadius="8" Padding="1" Margin="80,6,0,0">
+                                    <Border x:Name="DateFieldFrame" Margin="80,6,0,0">
                                         <DatePicker x:Name="DateField" Style="{StaticResource TaskDate}"
                                                     Language="zh-CN" SelectedDateChanged="DateChanged"/>
                                     </Border>
@@ -406,20 +534,40 @@
                                         <TextBlock Style="{StaticResource LabelText}" FontFamily="{StaticResource Symbols}" Text="&#xE917;" Foreground="{DynamicResource Tone}" Margin="0,0,5,0"/>
                                         <TextBlock Style="{StaticResource LabelText}" Text="时间"/>
                                     </StackPanel>
-                                    <Button x:Name="TimeWheelToggle" DockPanel.Dock="Right" Style="{StaticResource Glyph}"
-                                            Content="&#xE917;" ToolTip="展开时间滚轴" Click="TimeWheelToggleClick"/>
-                                    <TextBox x:Name="TimeField" MaxLength="5" ToolTip="24 小时制 HH:mm"
-                                             GotKeyboardFocus="TimeFieldFocus" PreviewMouseLeftButtonDown="TimeFieldMouseDown"
-                                             TextChanged="TimeFieldChanged"/>
+                                    <Border x:Name="TimeFieldFrame" Height="36" CornerRadius="7" Background="{DynamicResource Field}" BorderThickness="1">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+                                                <Style.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Tone}"/></Trigger></Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <DockPanel KeyboardNavigation.TabNavigation="Local">
+                                            <Button x:Name="TimeWheelToggle" DockPanel.Dock="Right" Style="{StaticResource Glyph}" Margin="1"
+                                                    KeyboardNavigation.TabIndex="1"
+                                                    Content="&#xE917;" ToolTip="展开时间滚轴" AutomationProperties.Name="切换时间滚轴"
+                                                    Click="TimeWheelToggleClick" MouseLeave="TimeWheelToggleLeave"/>
+                                            <TextBox x:Name="TimeField" MaxLength="5" FontSize="14" Padding="9,0" ToolTip="24 小时制 HH:mm"
+                                                     KeyboardNavigation.TabIndex="0"
+                                                     AutomationProperties.Name="时间 HH:mm" TextChanged="TimeFieldChanged">
+                                                <TextBox.Template>
+                                                    <ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/></ControlTemplate>
+                                                </TextBox.Template>
+                                            </TextBox>
+                                        </DockPanel>
+                                    </Border>
                                 </DockPanel>
-                                <Popup x:Name="TimeWheelPopup" PlacementTarget="{Binding ElementName=TimeField}"
-                                       Placement="Bottom" HorizontalOffset="-146" VerticalOffset="7"
+                                <Popup x:Name="TimeWheelPopup" PlacementTarget="{Binding ElementName=TimeFieldFrame}"
+                                       Placement="Custom"
                                        StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" Closed="TimeWheelClosed">
-                                    <Border Width="292" Height="160" Background="{DynamicResource Sheet}"
+                                    <Border Width="176" Height="112" Background="{DynamicResource Sheet}" PreviewKeyDown="TimeWheelKey"
                                             BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="13"
-                                            Padding="9" Effect="{DynamicResource TimePopupShadow}">
+                                            Padding="10">
                                         <Grid x:Name="TimeWheelPanel" ClipToBounds="True">
-                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="24"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <Grid.OpacityMask><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="Transparent" Offset="0"/><GradientStop Color="Black" Offset="0.33"/>
+                                        <GradientStop Color="Black" Offset="0.67"/><GradientStop Color="Transparent" Offset="1"/>
+                                    </LinearGradientBrush></Grid.OpacityMask>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
                                     <ListBox x:Name="HourWheel" Grid.Column="0" Style="{StaticResource TimeWheel}"
                                              PreviewMouseWheel="WheelMouseWheel" PreviewMouseLeftButtonDown="WheelMouseDown"
                                              PreviewMouseMove="WheelMouseMove" PreviewMouseLeftButtonUp="WheelMouseUp" SelectionChanged="WheelChanged"/>
@@ -429,21 +577,6 @@
                                     <ListBox x:Name="MinuteWheel" Grid.Column="2" Style="{StaticResource TimeWheel}"
                                              PreviewMouseWheel="WheelMouseWheel" PreviewMouseLeftButtonDown="WheelMouseDown"
                                              PreviewMouseMove="WheelMouseMove" PreviewMouseLeftButtonUp="WheelMouseUp" SelectionChanged="WheelChanged"/>
-                                    <Border Grid.ColumnSpan="3" Height="30" CornerRadius="7" BorderThickness="1"
-                                            BorderBrush="{DynamicResource Tone}" Background="{DynamicResource Tint}"
-                                            VerticalAlignment="Center" IsHitTestVisible="False" Panel.ZIndex="1"/>
-                                    <Border Grid.ColumnSpan="3" Height="36" VerticalAlignment="Top" IsHitTestVisible="False" Panel.ZIndex="2">
-                                        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                            <GradientStop Color="{DynamicResource SheetColor}" Offset="0"/>
-                                            <GradientStop Color="Transparent" Offset="1"/>
-                                        </LinearGradientBrush></Border.Background>
-                                    </Border>
-                                    <Border Grid.ColumnSpan="3" Height="36" VerticalAlignment="Bottom" IsHitTestVisible="False" Panel.ZIndex="2">
-                                        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                            <GradientStop Color="Transparent" Offset="0"/>
-                                            <GradientStop Color="{DynamicResource SheetColor}" Offset="1"/>
-                                        </LinearGradientBrush></Border.Background>
-                                    </Border>
                                         </Grid>
                                     </Border>
                                 </Popup>
@@ -452,9 +585,9 @@
                                         <TextBlock Style="{StaticResource LabelText}" FontFamily="{StaticResource Symbols}" Text="&#xEA8F;" Foreground="{DynamicResource Tone}" Margin="0,0,5,0"/>
                                         <TextBlock Style="{StaticResource LabelText}" Text="提醒"/>
                                     </StackPanel>
-                                    <ComboBox x:Name="Reminder" SelectionChanged="ReminderChanged"/>
+                                    <ComboBox x:Name="Reminder" Height="36" FontSize="14" SelectionChanged="ReminderChanged"/>
                                 </DockPanel>
-                                <Button HorizontalAlignment="Left" Foreground="{DynamicResource Tone}" Click="PreviewClick" Margin="0,7,0,3">
+                                <Button x:Name="PreviewReminderButton" HorizontalAlignment="Left" Foreground="{DynamicResource Tone}" Click="PreviewClick" Margin="0,7,0,3">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock FontFamily="{StaticResource Symbols}" Text="&#xE945;" Margin="0,0,6,0"/>
                                         <TextBlock Text="预览提醒"/>

@@ -53,7 +53,6 @@ public partial class CardWindow : Window
         Resources["Line"] = BrushOf(dark ? "#34DFE8FF" : "#24415D82");
         Resources["Field"] = BrushOf(dark ? "#A6374357" : "#BDFFFFFF");
         Resources["Sheet"] = BrushOf(dark ? "#202B3C" : "#F7FAFF");
-        Resources["SheetColor"] = ColorOf(dark ? "#202B3C" : "#F7FAFF");
         Resources["Danger"] = BrushOf(dark ? "#FF989E" : "#B53243");
         Resources["Tint"] = new SolidColorBrush(tone) { Opacity = .13 };
         Surface.Background = new SolidColorBrush(ColorOf(dark ? "#182337" : "#F6FAFF"))
@@ -234,7 +233,12 @@ public partial class CardWindow : Window
     {
         if (args.Key == Key.Escape && Overlay.IsVisible)
         {
-            Cancel(sender, args);
+            if (TimeWheelPopup.IsOpen)
+            {
+                TimeWheelPopup.IsOpen = false;
+                TimeWheelToggle.Focus();
+            }
+            else Cancel(sender, args);
             args.Handled = true;
         }
         else if (args.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && !Overlay.IsVisible && !Quick.IsKeyboardFocused)

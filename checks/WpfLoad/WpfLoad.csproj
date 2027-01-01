@@ -6,10 +6,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <RollForward>LatestMajor</RollForward>
+    <TodoOutput Condition="'$(TodoOutput)' == ''">../../bin/V61DateFix/Release</TodoOutput>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Todo">
-      <HintPath>../../bin/V61Date/Release/Todo.dll</HintPath>
+      <HintPath>$(TodoOutput)/Todo.dll</HintPath>
     </Reference>
   </ItemGroup>
 </Project>

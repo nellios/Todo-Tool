@@ -7,6 +7,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Todo;
 
@@ -74,14 +76,14 @@ internal static class WpfLoad
                 Invoke(taskWindow, "OpenTimeWheel");
                 Drain(desktop.Dispatcher, taskWindow);
                 var timeWheelPopup = Control<Popup>(taskWindow, "TimeWheelPopup");
-                Verify(timeWheelPopup.IsOpen && timeWheelPopup.PlacementTarget == timeField &&
+                Verify(timeWheelPopup.IsOpen && timeWheelPopup.PlacementTarget == Control<Border>(taskWindow, "TimeFieldFrame") &&
                     timeWheelPopup.StaysOpen == false, "time wheel opened as a dismissible field popup");
-                Verify(Math.Abs(timeWheelPopup.HorizontalOffset - (timeField.ActualWidth - 292) / 2) < 0.1,
-                    "time wheel popup centers on the time field");
+                Verify(timeWheelPopup.Placement == PlacementMode.Custom &&
+                    timeWheelPopup.CustomPopupPlacementCallback is not null, "time wheel uses work-area-aware side and above candidates");
                 Verify(Control<Grid>(taskWindow, "TimeWheelPanel").IsVisible, "popup time wheel grid loaded");
                 var hourWheel = Control<ListBox>(taskWindow, "HourWheel");
                 var minuteWheel = Control<ListBox>(taskWindow, "MinuteWheel");
-                Verify(hourWheel.Items.Count == 28 && minuteWheel.Items.Count == 64,
+                Verify(hourWheel.Items.Count == 26 && minuteWheel.Items.Count == 62,
                     "hour and minute wheel templates loaded");
                 Verify(hourWheel.ItemContainerGenerator.ContainerFromIndex(2) is ListBoxItem &&
                     minuteWheel.ItemContainerGenerator.ContainerFromIndex(2) is ListBoxItem,
@@ -92,8 +94,9 @@ internal static class WpfLoad
                 Verify(dateFrame.ActualWidth > 180 && datePicker.ActualWidth > 150,
                     "date field has its own full-width framed row");
                 Console.WriteLine($"Date frame and picker widths: {dateFrame.ActualWidth:F1} / {datePicker.ActualWidth:F1} DIP");
-                Verify(datePicker.SelectedDate == DateTime.Today,
-                    "date field displays today while the deadline toggle is off");
+                var suggested = (DateTime)taskWindow.GetType().GetField("suggestedDue", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(taskWindow)!;
+                Verify(datePicker.SelectedDate == suggested.Date,
+                    "date field displays the suggested date, including midnight rounding, while deadline is off");
                 datePicker.IsDropDownOpen = true;
                 Drain(desktop.Dispatcher, taskWindow);
                 var calendarPopup = (Popup?)datePicker.Template.FindName("PART_Popup", datePicker);
@@ -111,6 +114,7 @@ internal static class WpfLoad
                 reminder.IsDropDownOpen = false;
 
                 timeWheelPopup.IsOpen = false;
+                VerifyDateTime(taskWindow, cards[1], desktop.Dispatcher, testDirectory);
 
                 Invoke(taskWindow, "Cancel", taskWindow, new RoutedEventArgs());
                 Invoke(emptyWindow, "Settings", true);
@@ -129,7 +133,7 @@ internal static class WpfLoad
                 Console.WriteLine("PASS reminder drawer and wheel templates");
                 Console.WriteLine("PASS calendar popup, day templates, and reminder dropdown");
                 Console.WriteLine("PASS settings drawer and edge-style dropdown");
-                Console.WriteLine($"PASS {checks} STA WPF initialization checks");
+                Console.WriteLine($"PASS {checks} STA WPF template/property/routed-event checks");
                 exitCode = 0;
             }
             catch (Exception error)
@@ -163,6 +167,226 @@ internal static class WpfLoad
         Console.WriteLine($"WPF_EXITCODE={exitCode}");
         return exitCode;
     }
+
+    private static void VerifyDateTime(Window window, Card card, Dispatcher dispatcher, string directory)
+    {
+        var date = Control<DatePicker>(window, "DateField");
+        var time = Control<TextBox>(window, "TimeField");
+        var toggle = Control<Button>(window, "TimeWheelToggle");
+        var popup = Control<Popup>(window, "TimeWheelPopup");
+        var hours = Control<ListBox>(window, "HourWheel");
+        var minutes = Control<ListBox>(window, "MinuteWheel");
+        var reminder = Control<ComboBox>(window, "Reminder");
+        var enabled = Control<CheckBox>(window, "DeadlineEnabled");
+        var field = Control<Border>(window, "TimeFieldFrame");
+        foreach (int theme in new[] { 1, 2 })
+        {
+            card.Theme = theme;
+            Invoke(window, "ApplyTheme", true);
+            Drain(dispatcher, window);
+            Verify(Math.Abs(date.ActualHeight - 36) < .1 && Math.Abs(field.ActualHeight - 36) < .1 &&
+                Math.Abs(reminder.ActualHeight - 36) < .1, "date, time and reminder share a 36 DIP height");
+            var dateText = (DatePickerTextBox)date.Template.FindName("PART_TextBox", date);
+            var dateButton = (Button)date.Template.FindName("PART_Button", date);
+            Verify(ReferenceEquals(dateText.Style, window.Resources["TaskDateText"]) &&
+                dateText.Template.FindName("PART_ContentHost", dateText) is ScrollViewer &&
+                FindVisual<Border>(dateText) is null && dateButton.Content?.ToString() == "\uE787",
+                "actual date text and glyph templates replace default border and calendar bitmap");
+            date.IsDropDownOpen = true;
+            Drain(dispatcher, window);
+            var datePopup = (Popup)date.Template.FindName("PART_Popup", date);
+            var calendar = FindVisual<Calendar>(datePopup.Child)!;
+            var calendarItem = (CalendarItem)calendar.Template.FindName("PART_CalendarItem", calendar);
+            Verify(ReferenceEquals(calendar.Style, window.Resources["TaskCalendar"]) &&
+                ReferenceEquals(calendarItem.Style, window.Resources["TaskCalendarItem"]),
+                "actual calendar and calendar-item templates are assigned");
+            var dayButtons = Visuals<CalendarDayButton>(calendar).ToArray();
+            Verify(dayButtons.Length == 42 && dayButtons.All(button =>
+                ReferenceEquals(button.Style, window.Resources["TaskCalendarDay"])),
+                "all 42 actual day buttons use the custom day template");
+            var monthView = (Grid)calendarItem.Template.FindName("PART_MonthView", calendarItem);
+            Verify(monthView.Children.Cast<UIElement>().Take(7).All(title =>
+                Visuals<TextBlock>(title).Any(text => !string.IsNullOrWhiteSpace(text.Text))),
+                "all seven weekday titles render through the calendar-item template resource");
+            Verify(dateText.FontSize == 14 && dayButtons.All(button => button.FontSize == 13),
+                "date and day fonts override WPF theme font defaults");
+            Verify(((SolidColorBrush)calendar.Background).Color == ((SolidColorBrush)window.Resources["Sheet"]).Color,
+                "calendar popup resolves current theme resources");
+            DateTime before = calendar.DisplayDate;
+            var next = (Button)calendarItem.Template.FindName("PART_NextButton", calendarItem);
+            next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Verify(calendar.DisplayDate.Month == before.AddMonths(1).Month, "calendar next-month button handler works");
+            var previous = (Button)calendarItem.Template.FindName("PART_PreviousButton", calendarItem);
+            previous.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Verify(calendar.DisplayDate.Month == before.Month, "calendar previous-month button handler works");
+            var header = (Button)calendarItem.Template.FindName("PART_HeaderButton", calendarItem);
+            header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain(dispatcher, window);
+            Verify(calendar.DisplayMode == CalendarMode.Year &&
+                ((Grid)calendarItem.Template.FindName("PART_YearView", calendarItem)).IsVisible &&
+                Visuals<CalendarButton>(calendar).Count(button => ReferenceEquals(button.Style, window.Resources["TaskCalendarMonth"])) == 12,
+                "year view has 12 styled month buttons");
+            header.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain(dispatcher, window);
+            Verify(calendar.DisplayMode == CalendarMode.Decade, "calendar decade navigation works");
+            calendar.DisplayMode = CalendarMode.Month;
+            calendar.SelectedDate = before.Date.AddDays(1);
+            Verify(date.SelectedDate == before.Date.AddDays(1), "calendar date selection propagates to date field");
+            Drain(dispatcher, window);
+            Render(datePopup.Child, Path.Combine(directory, $"calendar-theme-{theme}.png"));
+            date.IsDropDownOpen = false;
+            Invoke(window, "ClearDate", window, new RoutedEventArgs());
+            Verify(enabled.IsChecked == false && reminder.SelectedIndex == 0, "clear removes deadline and reminder");
+            window.Activate();
+            time.Focus();
+            Drain(dispatcher, window);
+            Verify(time.IsKeyboardFocused && !popup.IsOpen, "programmatic keyboard focus never opens wheel");
+            time.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+            Verify(toggle.IsKeyboardFocused && !popup.IsOpen, "Tab traversal reaches clock button without opening wheel");
+            toggle.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous));
+            Verify(time.IsKeyboardFocused && !popup.IsOpen, "reverse Tab traversal restores time focus without opening wheel");
+            time.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent });
+            Verify(!popup.IsOpen, "routed time-field mouse-down never opens wheel");
+            time.Text = "07:43";
+            Verify(!popup.IsOpen && hours.SelectedIndex == 8 && minutes.SelectedIndex == 44,
+                "typing synchronizes both wheels without opening popup");
+            time.Text = "25:99";
+            Verify(Invoke(window, "ReadTask", new Entry()) is false && !popup.IsOpen,
+                "invalid time reports validation without focus reopening popup");
+            time.Text = "07:43";
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain(dispatcher, window);
+            Verify(popup.IsOpen && popup.Child.RenderSize == new Size(176, 112), "button opens compact three-row wheel");
+            Verify(Math.Abs(hours.ActualWidth - minutes.ActualWidth) < .1, "wheel columns have equal widths");
+            Wait(dispatcher, 180);
+            var scroll = FindVisual<ScrollViewer>(minutes)!;
+            double rowHeight = ((ListBoxItem)minutes.ItemContainerGenerator.ContainerFromIndex(1)).ActualHeight;
+            Verify(Math.Abs(scroll.VerticalOffset - 43 * rowHeight) < 1, "typed minute centers at DPI-adjusted row offset");
+            minutes.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, 120)
+                { RoutedEvent = UIElement.PreviewMouseWheelEvent });
+            Verify(time.Text == "07:42", "wheel up selects the previous minute and updates text");
+            hours.SelectedIndex = 10;
+            Verify(time.Text == "09:42", "hour selection updates text while retaining minute");
+            Wait(dispatcher, 180);
+            Drain(dispatcher, window);
+            Verify(Math.Abs(scroll.VerticalOffset - 42 * rowHeight) < 1 &&
+                Math.Abs(FindVisual<ScrollViewer>(hours)!.VerticalOffset - 9 * rowHeight) < 1,
+                "switching wheel columns finishes previous snap with both selected rows centered");
+            var hourItem = (ListBoxItem)hours.ItemContainerGenerator.ContainerFromIndex(hours.SelectedIndex);
+            var minuteItem = (ListBoxItem)minutes.ItemContainerGenerator.ContainerFromIndex(minutes.SelectedIndex);
+            var wheelPanel = Control<Grid>(window, "TimeWheelPanel");
+            double hourCenter = hourItem.TransformToAncestor(wheelPanel).Transform(new Point(0, hourItem.ActualHeight / 2)).Y;
+            double minuteCenter = minuteItem.TransformToAncestor(wheelPanel).Transform(new Point(0, minuteItem.ActualHeight / 2)).Y;
+            Console.WriteLine($"Wheel selected centers: {hourCenter:F1} / {minuteCenter:F1}, viewport {wheelPanel.ActualHeight:F1}");
+            Verify(Math.Abs(hourCenter - minuteCenter) < 1 && Math.Abs(hourCenter - wheelPanel.ActualHeight / 2) < 1,
+                "actual selected item visuals align with colon and viewport center");
+            Render(popup.Child, Path.Combine(directory, $"wheel-theme-{theme}.png"));
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Verify(!popup.IsOpen, "button closes popup");
+            time.Focus();
+            Verify(!popup.IsOpen, "focus restoration does not reopen popup");
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window),
+                Environment.TickCount, Key.Escape) { RoutedEvent = UIElement.PreviewKeyDownEvent };
+            popup.Child.RaiseEvent(escape);
+            Verify(!popup.IsOpen && Control<Grid>(window, "Overlay").IsVisible && toggle.IsKeyboardFocused,
+                "routed Escape closes only wheel and restores button focus");
+            foreach (string boundary in new[] { "00:00", "23:59" })
+            {
+                time.Text = boundary;
+                toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Drain(dispatcher, window);
+                var minuteScroll = FindVisual<ScrollViewer>(minutes)!;
+                Verify(Math.Abs(minuteScroll.VerticalOffset - (boundary == "00:00" ? 0 : 59 * rowHeight)) < 1,
+                    "first and last minute center without selecting padding");
+                popup.IsOpen = false;
+                Verify(!((DispatcherTimer)window.GetType().GetField("snapTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!).IsEnabled,
+                    "popup closed cleanup stops snap timer");
+            }
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain(dispatcher, window);
+            hours.SelectedIndex = 10;
+            time.Text = "07:43";
+            minutes.SelectedIndex = 45;
+            Wait(dispatcher, 180);
+            Drain(dispatcher, window);
+            Verify(time.Text == "07:44" && Math.Abs(FindVisual<ScrollViewer>(hours)!.VerticalOffset - 7 * rowHeight) < 1 &&
+                Math.Abs(FindVisual<ScrollViewer>(minutes)!.VerticalOffset - 44 * rowHeight) < 1,
+                "typing during a snap cancels stale animation before the next wheel change");
+            popup.IsOpen = false;
+            Invoke(window, "ClearDate", window, new RoutedEventArgs());
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Verify(enabled.IsChecked == false, "opening wheel preserves disabled deadline");
+            Invoke(window, "Cancel", window, new RoutedEventArgs());
+            Verify(!popup.IsOpen && !Control<Grid>(window, "Overlay").IsVisible, "drawer close dismisses popup");
+            OpenTaskDrawer(window, card.Items[0]);
+            Drain(dispatcher, window);
+            Verify(!popup.IsOpen, "reopening drawer leaves wheel closed");
+            Wait(dispatcher, 240);
+            Render(window, Path.Combine(directory, $"drawer-theme-{theme}.png"));
+            double originalLeft = window.Left;
+            double originalTop = window.Top;
+            Rect workArea = SystemParameters.WorkArea;
+            foreach (var corner in new[]
+            {
+                workArea.TopLeft, new Point(workArea.Right - window.Width, workArea.Top),
+                new Point(workArea.Left, workArea.Bottom - window.Height),
+                new Point(workArea.Right - window.Width, workArea.Bottom - window.Height)
+            })
+            {
+                window.Left = corner.X;
+                window.Top = corner.Y;
+                Drain(dispatcher, window);
+                toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Drain(dispatcher, window);
+                Rect bounds = ScreenRect((FrameworkElement)popup.Child);
+                var screen = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)bounds.X, (int)bounds.Y));
+                var working = screen.WorkingArea;
+                Verify(bounds.Left >= working.Left - 1 && bounds.Right <= working.Right + 1 &&
+                    bounds.Top >= working.Top - 1 && bounds.Bottom <= working.Bottom + 1,
+                    "actual wheel popup stays inside monitor working area at each card corner");
+                Verify(!bounds.IntersectsWith(ScreenRect(Control<Button>(window, "SaveButton"))) &&
+                    !bounds.IntersectsWith(ScreenRect(Control<Button>(window, "PreviewReminderButton"))),
+                    "actual wheel popup leaves save and preview controls unobscured");
+                popup.IsOpen = false;
+            }
+            window.Left = originalLeft;
+            window.Top = originalTop;
+        }
+        Console.WriteLine("WPF template/property/routed-event checks only; no physical mouse or keyboard automation.");
+        Console.WriteLine($"Synthetic WPF renders: {directory}");
+    }
+
+    private static IEnumerable<T> Visuals<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T match) yield return match;
+        for (int index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+            foreach (var child in Visuals<T>(VisualTreeHelper.GetChild(root, index))) yield return child;
+    }
+
+    private static void Wait(Dispatcher dispatcher, int milliseconds)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Render(UIElement element, string path)
+    {
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(element.RenderSize.Width),
+            (int)Math.Ceiling(element.RenderSize.Height), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(element);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var output = File.Create(path);
+        encoder.Save(output);
+    }
+
+    private static Rect ScreenRect(FrameworkElement element) =>
+        new(element.PointToScreen(new Point()), element.PointToScreen(new Point(element.ActualWidth, element.ActualHeight)));
 
     private static Window CreateCardWindow(Type windowType, Application desktop, Card card, double left, double top)
     {

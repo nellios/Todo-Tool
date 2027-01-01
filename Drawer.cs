@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Diagnostics;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media.Animation;
 
 namespace Todo;
@@ -17,6 +18,9 @@ public partial class CardWindow
     private bool taskDeadlineEnabled;
     private bool wheelDragPending;
     private bool wheelDragging;
+    private bool suppressWheelToggle;
+    private const int WheelPadding = 1;
+    private const double WheelRowHeight = 30;
     private Point wheelPressPoint;
     private double wheelPressOffset;
     private ListBox? activeWheel;
@@ -38,6 +42,12 @@ public partial class CardWindow
         HourWheel.ItemsSource = WheelItems(24);
         MinuteWheel.ItemsSource = WheelItems(60);
         snapTimer.Tick += SnapTimerTick;
+        TimeWheelPopup.CustomPopupPlacementCallback = (popup, target, offset) =>
+        [
+            new(new Point(target.Width + 6, (target.Height - popup.Height) / 2), PopupPrimaryAxis.Vertical),
+            new(new Point(-popup.Width - 6, (target.Height - popup.Height) / 2), PopupPrimaryAxis.Vertical),
+            new(new Point(target.Width - popup.Width, -popup.Height - 6), PopupPrimaryAxis.Horizontal)
+        ];
         DateField.DateValidationError += (_, args) =>
         {
             args.ThrowException = false;
@@ -84,8 +94,8 @@ public partial class CardWindow
         int offset = item?.Minutes is int minutes ? Array.IndexOf(Offsets, minutes) : 0;
         Reminder.SelectedIndex = offset < 0 ? 0 : offset;
         configuringTask = false;
-        SetWheelValue(HourWheel, suggestedDue.Hour + 2);
-        SetWheelValue(MinuteWheel, suggestedDue.Minute + 2);
+        SetWheelValue(HourWheel, suggestedDue.Hour + WheelPadding);
+        SetWheelValue(MinuteWheel, suggestedDue.Minute + WheelPadding);
         OpenDrawer(item == null ? "截止时间与提醒" : "编辑待办", item?.Name ?? Model.Draft, true);
         if (item == null && NameField.Text.Length > 0) DateField.Focus();
     }
@@ -115,6 +125,7 @@ public partial class CardWindow
     private void Cancel(object sender, RoutedEventArgs args)
     {
         TimeWheelPopup.IsOpen = false;
+        DateField.IsDropDownOpen = false;
         snapTimer.Stop();
         if (wheelDragging && activeWheel?.IsMouseCaptured == true) activeWheel.ReleaseMouseCapture();
         wheelDragging = wheelDragPending = false;
@@ -199,19 +210,23 @@ public partial class CardWindow
         if (TaskDeadline.TryParseTime(TimeField.Text, out var time))
         {
             configuringWheel = true;
-            HourWheel.SelectedIndex = time.Hour + 2;
-            MinuteWheel.SelectedIndex = time.Minute + 2;
+            snapTimer.Stop();
+            snapClock = null;
+            HourWheel.SelectedIndex = time.Hour + WheelPadding;
+            MinuteWheel.SelectedIndex = time.Minute + WheelPadding;
             configuringWheel = false;
             CenterWheel(HourWheel);
             CenterWheel(MinuteWheel);
         }
     }
 
-    private void TimeFieldFocus(object sender, KeyboardFocusChangedEventArgs args) => OpenTimeWheel();
-    private void TimeFieldMouseDown(object sender, MouseButtonEventArgs args) => OpenTimeWheel();
-
     private void TimeWheelToggleClick(object sender, RoutedEventArgs args)
     {
+        if (suppressWheelToggle)
+        {
+            suppressWheelToggle = false;
+            return;
+        }
         if (TimeWheelPopup.IsOpen)
         {
             TimeWheelPopup.IsOpen = false;
@@ -223,12 +238,30 @@ public partial class CardWindow
 
     private void TimeWheelClosed(object? sender, EventArgs args)
     {
+        suppressWheelToggle = TimeWheelToggle.IsMouseOver && Mouse.LeftButton == MouseButtonState.Pressed;
+        snapTimer.Stop();
+        snapClock = null;
+        if (activeWheel?.IsMouseCaptured == true) activeWheel.ReleaseMouseCapture();
+        wheelDragging = wheelDragPending = false;
+        activeWheel = null;
+        activeWheelScroll = null;
         TimeWheelToggle.ToolTip = "展开时间滚轴";
+    }
+
+    private void TimeWheelToggleLeave(object sender, MouseEventArgs args) => suppressWheelToggle = false;
+
+    private void TimeWheelKey(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Escape) return;
+        TimeWheelPopup.IsOpen = false;
+        TimeWheelToggle.Focus();
+        args.Handled = true;
     }
 
     private void OpenTimeWheel()
     {
-        TimeWheelPopup.HorizontalOffset = (TimeField.ActualWidth - 292) / 2;
+        if (!taskDrawer || !Overlay.IsVisible) return;
+        suppressWheelToggle = false;
         TimeWheelPopup.IsOpen = true;
         TimeWheelToggle.ToolTip = "收起时间滚轴";
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
@@ -239,20 +272,20 @@ public partial class CardWindow
     }
 
     private static string[] WheelItems(int count) =>
-        new[] { "", "" }.Concat(Enumerable.Range(0, count).Select(value => value.ToString("D2")))
-            .Concat(new[] { "", "" }).ToArray();
+        Enumerable.Repeat("", WheelPadding).Concat(Enumerable.Range(0, count).Select(value => value.ToString("D2")))
+            .Concat(Enumerable.Repeat("", WheelPadding)).ToArray();
 
     private void SetWheelValue(ListBox wheel, int selectedIndex)
     {
         configuringWheel = true;
-        wheel.SelectedIndex = Math.Clamp(selectedIndex, 2, wheel.Items.Count - 3);
+        wheel.SelectedIndex = Math.Clamp(selectedIndex, WheelPadding, wheel.Items.Count - WheelPadding - 1);
         configuringWheel = false;
     }
 
     private void WheelChanged(object sender, SelectionChangedEventArgs args)
     {
         if (configuringWheel || wheelDragging || sender is not ListBox wheel) return;
-        int selectedIndex = Math.Clamp(wheel.SelectedIndex, 2, wheel.Items.Count - 3);
+        int selectedIndex = Math.Clamp(wheel.SelectedIndex, WheelPadding, wheel.Items.Count - WheelPadding - 1);
         if (selectedIndex != wheel.SelectedIndex)
         {
             SetWheelValue(wheel, selectedIndex);
@@ -266,7 +299,7 @@ public partial class CardWindow
     {
         if (sender is not ListBox wheel || args.Delta == 0) return;
         args.Handled = true;
-        SetWheelValue(wheel, wheel.SelectedIndex + Math.Sign(args.Delta));
+        SetWheelValue(wheel, wheel.SelectedIndex - Math.Sign(args.Delta));
         SetTimeFromWheels();
         SmoothWheelSnap(wheel);
     }
@@ -274,6 +307,7 @@ public partial class CardWindow
     private void WheelMouseDown(object sender, MouseButtonEventArgs args)
     {
         if (sender is not ListBox wheel || args.ChangedButton != MouseButton.Left) return;
+        FinishWheelSnap();
         activeWheel = wheel;
         activeWheelScroll = FindWheelScroll(wheel);
         wheelPressPoint = args.GetPosition(wheel);
@@ -298,8 +332,8 @@ public partial class CardWindow
         double offset = Math.Clamp(wheelPressOffset + wheelPressPoint.Y - current.Y,
             0, activeWheelScroll.ScrollableHeight);
         activeWheelScroll.ScrollToVerticalOffset(offset);
-        int center = (int)Math.Round(offset / 30) + 2;
-        int selected = Math.Clamp(center, 2, activeWheel.Items.Count - 3);
+        int center = (int)Math.Round(offset / WheelHeight(activeWheel)) + WheelPadding;
+        int selected = Math.Clamp(center, WheelPadding, activeWheel.Items.Count - WheelPadding - 1);
         SetWheelValue(activeWheel, selected);
         SetTimeFromWheels();
         args.Handled = true;
@@ -318,8 +352,8 @@ public partial class CardWindow
 
     private void SetTimeFromWheels()
     {
-        int hour = HourWheel.SelectedIndex - 2;
-        int minute = MinuteWheel.SelectedIndex - 2;
+        int hour = HourWheel.SelectedIndex - WheelPadding;
+        int minute = MinuteWheel.SelectedIndex - WheelPadding;
         if (TaskDeadline.FromWheel(hour, minute) is not TimeOnly time) return;
         configuringTask = true;
         TimeField.Text = time.ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -330,9 +364,13 @@ public partial class CardWindow
     private void CenterWheel(ListBox wheel)
     {
         ScrollViewer? view = FindWheelScroll(wheel);
-        int index = Math.Clamp(wheel.SelectedIndex, 2, wheel.Items.Count - 3);
-        view?.ScrollToVerticalOffset((index - 2) * 30);
+        int index = Math.Clamp(wheel.SelectedIndex, WheelPadding, wheel.Items.Count - WheelPadding - 1);
+        view?.ScrollToVerticalOffset((index - WheelPadding) * WheelHeight(wheel));
     }
+
+    private static double WheelHeight(ListBox wheel) =>
+        wheel.ItemContainerGenerator.ContainerFromIndex(WheelPadding) is ListBoxItem item && item.ActualHeight > 0
+            ? item.ActualHeight : WheelRowHeight;
 
     private static ScrollViewer? FindWheelScroll(DependencyObject parent)
     {
@@ -347,12 +385,12 @@ public partial class CardWindow
 
     private void SmoothWheelSnap(ListBox wheel)
     {
+        FinishWheelSnap();
         ScrollViewer? view = FindWheelScroll(wheel);
         if (view is null) return;
-        int selected = Math.Clamp(wheel.SelectedIndex, 2, wheel.Items.Count - 3);
+        int selected = Math.Clamp(wheel.SelectedIndex, WheelPadding, wheel.Items.Count - WheelPadding - 1);
         snapStart = view.VerticalOffset;
-        snapEnd = Math.Clamp((selected - 2) * 30, 0, view.ScrollableHeight);
-        snapClock = Stopwatch.StartNew();
+        snapEnd = Math.Clamp((selected - WheelPadding) * WheelHeight(wheel), 0, view.ScrollableHeight);
         snapTimer.Stop();
         if (Math.Abs(snapEnd - snapStart) < .5)
         {
@@ -361,7 +399,15 @@ public partial class CardWindow
         }
         activeWheel = wheel;
         activeWheelScroll = view;
+        snapClock = Stopwatch.StartNew();
         snapTimer.Start();
+    }
+
+    private void FinishWheelSnap()
+    {
+        snapTimer.Stop();
+        if (snapClock is not null) activeWheelScroll?.ScrollToVerticalOffset(snapEnd);
+        snapClock = null;
     }
 
     private void SnapTimerTick(object? sender, EventArgs args)
