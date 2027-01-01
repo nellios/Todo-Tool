@@ -8,7 +8,7 @@ $runRoot = Join-Path $rustRoot ("artifacts/checks/" + $runId)
 New-Item -ItemType Directory -Path $runRoot | Out-Null
 $results = [System.Collections.Generic.List[object]]::new()
 function Get-SourceManifest {
-    @('.cargo/config.toml','Cargo.toml','Cargo.lock','THIRD_PARTY_NOTICES.txt','checks/Verify.ps1') + @(Get-ChildItem -LiteralPath (Join-Path $rustRoot 'src') -Filter '*.rs' -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($rustRoot,$_.FullName) }) | Sort-Object | ForEach-Object { [ordered]@{path=$_; sha256=(Get-FileHash -LiteralPath (Join-Path $rustRoot $_) -Algorithm SHA256).Hash} }
+    @('.cargo/config.toml','Cargo.toml','Cargo.lock','THIRD_PARTY_NOTICES.txt','checks/Verify.ps1','checks/GraphicsLifetime.rs') + @(Get-ChildItem -LiteralPath (Join-Path $rustRoot 'src') -Filter '*.rs' -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($rustRoot,$_.FullName) }) | Sort-Object | ForEach-Object { [ordered]@{path=$_; sha256=(Get-FileHash -LiteralPath (Join-Path $rustRoot $_) -Algorithm SHA256).Hash} }
 }
 $sourceBefore = @(Get-SourceManifest)
 $buildHead = git rev-parse HEAD
@@ -28,6 +28,19 @@ if (!$SmokeOnly) {
     Invoke-Check 'clippy' @('clippy','--locked','--all-targets','--','-D','warnings')
     Invoke-Check 'test' @('test','--locked')
     Invoke-Check 'release' @('build','--release','--target','x86_64-pc-windows-msvc','--locked')
+    Invoke-Check 'graphics-lifetime-build' @('build','--release','--example','graphics-lifetime','--locked')
+}
+$lifetimeExe = Join-Path $rustRoot 'target/x86_64-pc-windows-msvc/release/examples/graphics-lifetime.exe'
+$lifetimeChecks = @()
+foreach ($mode in @('normal','fail')) {
+    $stderr = Join-Path $runRoot ('graphics-lifetime-'+$mode+'.stderr.log')
+    $process = Start-Process -FilePath $lifetimeExe -ArgumentList $mode -PassThru -WindowStyle Hidden -RedirectStandardError $stderr
+    if (!$process.WaitForExit(20000)) { throw 'Graphics lifetime diagnostic did not exit' }
+    $process.Refresh()
+    $expected = if ($mode -eq 'normal') { 0 } else { 2 }
+    $trace = Get-Content -Raw -LiteralPath $stderr
+    if ($process.ExitCode -ne $expected -or $trace -notmatch 'factories released before COM' -or $trace -notmatch 'COM released') { throw "Graphics lifetime $mode failed: $($process.ExitCode) $trace" }
+    $lifetimeChecks += [ordered]@{mode=$mode; exit_code=$process.ExitCode; stderr=$stderr}
 }
 $releaseExe = Join-Path $rustRoot 'target/x86_64-pc-windows-msvc/release/TodoRust.exe'
 $appRoot = Join-Path $runRoot 'app'
@@ -55,11 +68,13 @@ foreach ($phase in @('write','read')) {
         $duplicateExit = $duplicate.ExitCode
         if ($duplicateExit -ne 2) { throw 'Independent Rust mutex did not reject duplicate process' }
     }
-    if (!$process.WaitForExit(60000)) { throw "Prototype pid $($process.Id) did not exit normally within 60 seconds" }
+    if (!$process.WaitForExit(120000)) { throw "Prototype pid $($process.Id) did not exit normally within 120 seconds" }
     $process.Refresh()
     $timer.Stop()
     $processes += [ordered]@{phase=$phase; pid=$process.Id; exit_code=$process.ExitCode; seconds=$timer.Elapsed.TotalSeconds}
     if ($process.ExitCode -ne 0) { Get-Content -LiteralPath (Join-Path $runRoot ($phase+'.stderr.log')); throw "$phase failed: $($process.ExitCode)" }
+    $normalErrors = Get-Content -Raw -LiteralPath (Join-Path $runRoot ($phase+'.stderr.log'))
+    if ($normalErrors -match 'panicked at|原生控件回调异常') { throw "$phase contained a caught callback panic" }
     $evidence = Get-Content -Raw -LiteralPath (Join-Path $smokeRoot ($phase+'.json')) | ConvertFrom-Json
     $expectedDb = Join-Path $smokeRoot 'todo.db'
     if ([IO.Path]::GetFullPath($evidence.database) -ne [IO.Path]::GetFullPath($expectedDb)) { throw 'Unexpected database path' }
@@ -133,5 +148,6 @@ foreach ($import in $imports) {
 }
 $info = Get-Item -LiteralPath $copyExe
 $summary = [ordered]@{run_id=$runId; exe=$copyExe; bytes=$info.Length; sha256=(Get-FileHash -LiteralPath $copyExe -Algorithm SHA256).Hash; smoke_root=$smokeRoot; processes=$processes; duplicate_exit=$duplicateExit; invalid_exit=$invalid.ExitCode; reuse_exit=$reuse.ExitCode; negative_checks=$negativeChecks; link_checks=$linkChecks; build_head=$buildHead; source_manifest=$sourceAfter; dumpbin_exit=$dumpExit; imports=$imports; system_modules_only=($externalModules.Count -eq 0); external_modules=@($externalModules); commands=@($results); windows=[Environment]::OSVersion.VersionString; powershell=$PSVersionTable.PSVersion.ToString()}
+$summary['graphics_lifetime'] = $lifetimeChecks
 $summary | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $runRoot 'verification.json') -Encoding utf8
 $summary | ConvertTo-Json -Depth 7

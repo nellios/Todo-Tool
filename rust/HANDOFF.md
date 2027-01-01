@@ -1,5 +1,64 @@
 # Rust 原型交接
 
+## C# 样式对齐接续（当前，2027-01-01）
+
+当前工作树为 kettu-todo-rust-c-8d69104b，分支 kettu/todo-rust-c，起点 4f5cc2e0fda87c240c81354a871940a5138b58b5。仅修改 rust/；下方 rust-3/P2 章节是历史，不是本轮产物。稳定 C# 只读来源对应 7cd9786968006986cf0268e19f0dcc7ad710b2f8。批准规格、逐项实现/程序证据/未完成与实体待验项见 STYLE_ALIGNMENT.md；不是完整重写或像素全部一致的交付。
+
+### 当前实现与复审入口
+
+- view.rs 管理独立原生任务控件、底部输入、设置/任务滚动抽屉、年月/十年日历、176×112时间滚轴；controls.rs 保留原生名称/角色/键盘语义并主题绘制；drawing.rs/style.rs/surface.rs 分别负责测量/绘制、色板和卡片/胶囊层次。旧 render.rs 移至 surface.rs，main 的 render 模块路径兼容现有调用。没有新crate；windows现有依赖新增时间API feature，Cargo.lock未变。
+- 主界面去掉实验按钮和技术状态；正文15/22、标题18半粗、辅助12，Segoe字体存在性检查与YaHei/MDL2回退，真实DWrite长文/emoji测量。八主题的新建任务控件色板检查防止从staged继承旧颜色。设置/日期数据为serde默认兼容增量，不自动迁移真实快照。
+- 原reveal/fold故障原子状态与重试不改；regression.rs 的旧ID范围改为实际全部控件集合，主控件另有显式必需集合断言，未删除/弱化原失败前后状态、展开矩形、重复fold、原生溢出6/7/8、recent第二/第三卡、IME丢KeyUp、SQLite锁拒绝退出/解锁保存/重启恢复断言。
+- 新增80项任务与中文emoji长文、八色板、星标完成折叠/删除撤销、日历闰日及年月导航、非法日期/HH:mm、空白取消截止/保留sent、仅时钟开滚轴/外点Esc关、原生slider鼠标消息与键盘、Enter取消、滚底与无溢出、新字段重启恢复。纯几何96/120/192 DPI和本机实际HWND DPI分别记录，不冒充实体三档DPI。
+
+### 2170：根因、排除方向与修复证据
+
+起初write在所有断言及“saved and exiting”后退出2170。前序16b067运行虽脚本退出0，但stderr有被catch的RefCell重入panic，因此作废；controls绘制先从NODES取出Node，离开RefCell借用后绘制/调用可重入API，再放回，脚本继续把panic视为失败。98d411/6f4bd2的2170没有Rust panic日志，不能归因于输入法。
+
+接续先核对1a3bad的真实文件：stderr已走到“HWND and control resources released”“graphic factories and COM released”，但没有verification.json；未发现对应残留进程。它先前被cancelled，故不补写成功结论。重跑SmokeOnly的4a51d32574734e749340d6e256e704aa明确脚本退出0，write/read为0，render/menu故障进程为2。没有停止任何未知或用户旧原型进程。
+
+最小对照诊断保存在忽略的artifacts/GraphicsLifetime.rs与graphics-*.log：只建D2D/DWrite factory时旧/新顺序均0；加入中文emoji布局测量仍均0；加入无输入控件的隐藏STATIC窗口，绘制一帧后销毁target/HWND，再CoUninitialize并将factory留到Rust TLS析构，连续两次退出2170。将同一对照的factory取出释放移到CoUninitialize前，连续两次退出0。日志在异常前均能打印CoUninitialize完成与正常return，故问题在其后TLS工厂释放，而非应用保存、WM_DESTROY回调或RefCell panic。诊断没有EDIT/IME/数据库，不能把2170归因WeType。
+
+进一步对照：保留的本轮6f4bd2 EXE重新read自建GUID库退出2170，重新write新GUID库也2170；应用内在CoUninitialize后、函数返回前显式释放factory的read为0。证据指向渲染后factory留至线程退出阶段的生命周期顺序；没有调试器原生堆栈，不声称定位到Windows内部某条指令。最终使用正确COM所有权顺序：Application/View/子控件Canvas销毁 → NODES数量为0且无析构ControlError → TLS factory在借用外释放 → CoUninitialize → 正常return。错误路径同样由RAII清理，main改用ExitCode正常返回；没有mem::forget/process::exit、泄漏或跳过COM清理。
+
+可重复健康诊断checks/GraphicsLifetime.rs由Cargo example构建，真实绘制后正常和注入Err分别预期退出0/2，二者均必须打印工厂先于COM释放；完整Verify集成此检查。负向退出码不放宽、不吞崩溃。
+
+### 接续验证与已知差距
+
+接续SmokeOnly：4a51d32574734e749340d6e256e704aa，退出0；write=0/71.641秒、read=0/3.973秒，render/menu=2，保留system_modules_only=false及WeType外部模块观察。随后67c42eb63ef44fdeb3c48b66e0be4396完整验证退出0，12单测及全部原/新增断言通过；但其后又补充了抽屉动效、悬停轨道、卡面边框与Enter断言，因此它不是最终产物。
+
+32d4138e93914362bf2d86d64c23e830的fmt/check/clippy/12测试/Release均0，但新增抽屉归位断言失败，write按预期非零2，整脚本1，未登记交付。大量子控件绘制下低优先级WM_TIMER不能保证在指定消息循环检查点先到达；修复在正常pump_once入口也结算已满210ms的抽屉，不依赖低优先级计时器才能结束。保留原260ms循环与“pending=None且offset=0”断言，并增加失败时真实耗时诊断，没有延长容忍时间或弱化退出码。
+
+最终完整验证结果见下一节。STYLE_ALIGNMENT逐项表列明未完成的C#滚轴渐隐/吸附动画、设置下拉外观、排序边缘自动滚动、弹出跨窗口避让、透明叠层差异；独立EdgeTab HWND未改造，托盘HMENU外框由系统保持。系统通知、登录启动、真正仅桌面没有假实现。实体像素/IME/物理鼠标/多屏DPI/UIA/干净VM仍未验收；无computer工具，没有使用其他截图或自动点击绕过。
+
+所有GUI运行仅针对本工作树EXE、EXE-only副本和新GUID合成库；未访问真实待办/剪贴板，未构建或启动C#、未影响用户试用旧原型、未改系统配置/输入法。保留symlink权限skip。观察到的某次system_modules_only=true不撤销前述false观察，也不构成干净VM保证。
+
+### 最终程序验证与产物
+
+在本工作树 `rust/` 执行 `./checks/Verify.ps1`，最终宿主退出 **0**，run-id `a2c0f1adb34c4623b34c21b735a5add4`。
+
+| 命令 | 退出码 | 秒 |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | 0 | 0.795 |
+| `cargo check --locked` | 0 | 4.290 |
+| `cargo clippy --locked --all-targets -- -D warnings` | 0 | 3.367 |
+| `cargo test --locked` | 0 | 10.438 |
+| `cargo build --release --target x86_64-pc-windows-msvc --locked` | 0 | 29.680 |
+| `cargo build --release --example graphics-lifetime --locked` | 0 | 0.443 |
+
+单测 **12/12**（原11项加最小/默认/扩展尺寸DPI几何与滚动边界检查）。EXE-only write PID90624、read PID89424，分别退出0，耗时73.552/2.242秒；原锁库/绘制/菜单/原生溢出/IME/recent/hidden/reveal-fold故障断言均保留并通过。render/menu故障各退出2；重复实例/非法参数/目录复用也均为2。无输入控件的图形生命周期正常/故障检查分别0/2，完整执行工厂释放和COM清理。硬链接/junction拒绝且合成目标不变，symlink因权限skip。
+
+- 构建EXE：`C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-c-8d69104b/rust/target/x86_64-pc-windows-msvc/release/TodoRust.exe`。
+- EXE-only验证副本：`C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-c-8d69104b/rust/artifacts/checks/a2c0f1adb34c4623b34c21b735a5add4/app/TodoRust.exe`。
+- 大小 **758272字节**；SHA256 `3A9B4CD7652827148597207D5C4681BF1F28703D062DC982E8E8D3E73542707C`。
+- `verification.json` SHA256 `FA76FB1228FFDCE2A0465D993D53781CA06AEDCA8F16554572F7EE01E53B8DD9`。报告中的 **24份输入**覆盖Cargo配置/锁文件/许可/验证脚本/诊断和全部Rust源码；构建前后检查相等，最终逐份重算与现工作树相等（mismatch=0）。构建HEAD仍为起点 `4f5cc2e0fda87c240c81354a871940a5138b58b5`，所以必须结合source_manifest关联未提交构建输入，不能仅用HEAD声称源码相同。
+- 最后检查本工作树绝对EXE路径匹配的TodoRust进程 **0**；没有强杀或处理用户旧实例。本次报告system_modules_only=true、external_modules为空，仅为本次模块加载观察；4a51d3及历史WeType=false观察继续保留。
+- 已计时cargo/主write-read/负向/链接进程累计约 **129.360秒**，不含工具/审批、诊断探索、模块审计及所有墙钟时间。
+
+源码/文档仅rust/；产物、临时DB和完整验证日志均忽略不入Git。提交前git diff --check退出0，无范围外修改、密钥或真实数据。最终本地commit由交付回执及忽略的 `rust/artifacts/delivery-source.json` 绑定上述run-id/输入/EXE；本文件所属提交可用 `git log -1 --format=%H -- rust/HANDOFF.md` 查询，不在同一提交中伪造自引用hash。不push/merge/rebase/reset或自动清理工作树。
+
+## 历史记录（此前rust-3）
+
 2027-01-01，当前分支 `kettu/todo-rust-3`，从 `b62492632f67e824dbe83c3bbf0251a0b1246be8` 接续审查修复；最初原型实现起点为 `bdae780bbd726b1439cfc63e5c7a36e8748e6cbb`。用户已经批准原生路线，批准记录见 DECISIONS.md。
 
 **本轮交付是可运行的 Windows 原生原型及自动化验证单元；P1-A–F 仍有未验收项，不能开始宣称完整替代 C#，不能发布。** 本地提交后等待主聊天安排只读独立审查；不 push、merge 或自动清理 worktree。

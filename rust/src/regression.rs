@@ -66,9 +66,9 @@ fn reveal_state(app: &Application, index: usize) -> serde_json::Value {
         "rect": rectangle(platform::rect(view.hwnd)), "style": style,
         "visible": unsafe { IsWindowVisible(view.hwnd) }.as_bool(),
         "resizable": style & WS_THICKFRAME.0 as isize != 0,
-        "main_controls_visible": (100..=117).filter(|id| ![105, 106, 107].contains(id))
-            .all(|id| unsafe { IsWindowVisible(view.control(id)) }.as_bool()),
-        "children": (100..=117).map(|id| {
+        "main_controls_visible": crate::view::MAIN_CONTROLS.iter()
+            .all(|id| unsafe { IsWindowVisible(view.control(*id)) }.as_bool()),
+        "children": view.control_ids().into_iter().map(|id| {
             let child = view.control(id);
             serde_json::json!({
                 "id": id, "hwnd": child.0 as usize,

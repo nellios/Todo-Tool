@@ -25,6 +25,16 @@ pub enum Event {
     Recent(HWND),
     ShowAll,
     Interaction(bool),
+    Scroll(HWND, u16, i32),
+    ScrollTo(HWND, u16, i32),
+    Slider(HWND, u16, u32),
+    PopupOutside(HWND, u16),
+    Pointer(HWND, i32, i32),
+    Resize(HWND),
+    ControlError(HWND, String),
+    Reorder(HWND, u16, u16),
+    Deactivate(HWND),
+    Appearance(HWND),
 }
 thread_local! { static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) }; }
 pub fn enqueue(event: Event) {
@@ -94,6 +104,37 @@ pub fn effects_enabled() -> bool {
         status != ERROR_SUCCESS || value != 0
     }
 }
+pub fn system_dark() -> bool {
+    use windows::Win32::System::Registry::*;
+    let mut value = 1u32;
+    let mut bytes = 4u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut _ as _),
+            Some(&mut bytes),
+        ) == ERROR_SUCCESS
+            && value == 0
+    }
+}
+pub fn animations_enabled() -> bool {
+    let mut enabled = BOOL(0);
+    unsafe {
+        !crate::menu::high_contrast()
+            && SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(&mut enabled as *mut _ as _),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+            && enabled.as_bool()
+    }
+}
 
 pub struct Instance(HANDLE);
 pub struct ComApartment;
@@ -112,6 +153,7 @@ impl ComApartment {
 }
 impl Drop for ComApartment {
     fn drop(&mut self) {
+        crate::drawing::release_factories();
         unsafe {
             windows::Win32::System::Com::CoUninitialize();
         }
@@ -233,6 +275,57 @@ unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPAR
         return result;
     }
     match message {
+        WM_NCCALCSIZE if parameter.0 != 0 => LRESULT(0),
+        WM_ACTIVATE if parameter.0 as u16 == WA_INACTIVE as u16 => {
+            enqueue(Event::Deactivate(hwnd));
+            DefWindowProcW(hwnd, message, parameter, data)
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            enqueue(Event::Appearance(hwnd));
+            DefWindowProcW(hwnd, message, parameter, data)
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            crate::controls::colors(HWND(data.0 as *mut _), HDC(parameter.0 as *mut _))
+                .unwrap_or_else(|| DefWindowProcW(hwnd, message, parameter, data))
+        }
+        WM_HSCROLL if data.0 != 0 => {
+            let child = HWND(data.0 as *mut _);
+            enqueue(Event::Slider(
+                hwnd,
+                GetDlgCtrlID(child) as u16,
+                SendMessageW(
+                    child,
+                    crate::controls::TRACKBAR_POSITION,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+                .0 as u32,
+            ));
+            LRESULT(0)
+        }
+        WM_VSCROLL if data.0 != 0 => {
+            let child = HWND(data.0 as *mut _);
+            let info = crate::controls::scroll_info(child);
+            let offset = match parameter.0 as u16 as u32 {
+                0 => info.nPos - 22,
+                1 => info.nPos + 22,
+                2 => info.nPos - info.nPage as i32,
+                3 => info.nPos + info.nPage as i32,
+                6 => 0,
+                7 => info.nMax,
+                _ => info.nTrackPos,
+            };
+            enqueue(Event::ScrollTo(hwnd, GetDlgCtrlID(child) as u16, offset));
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            enqueue(Event::Scroll(
+                hwnd,
+                0,
+                -((parameter.0 >> 16) as i16 as i32) / 120 * 44,
+            ));
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut paint);
@@ -255,6 +348,11 @@ unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPAR
         }
         WM_LBUTTONUP => {
             enqueue(Event::Click(hwnd));
+            enqueue(Event::Pointer(
+                hwnd,
+                data.0 as i16 as i32,
+                (data.0 >> 16) as i16 as i32,
+            ));
             LRESULT(0)
         }
         WM_LBUTTONDOWN | WM_NCLBUTTONDOWN => {
@@ -266,8 +364,8 @@ unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPAR
                 let limits = &mut *(data.0 as *mut MINMAXINFO);
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 limits.ptMinTrackSize = POINT {
-                    x: crate::docking::pixels(354, dpi),
-                    y: crate::docking::pixels(464, dpi),
+                    x: crate::docking::pixels(300, dpi),
+                    y: crate::docking::pixels(280, dpi),
                 };
             }
             LRESULT(0)
@@ -294,6 +392,7 @@ unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPAR
             LRESULT(0)
         }
         WM_SIZE => {
+            enqueue(Event::Resize(hwnd));
             enqueue(Event::Paint(hwnd));
             DefWindowProcW(hwnd, message, parameter, data)
         }
@@ -320,10 +419,34 @@ unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPAR
             let scale = GetDpiForWindow(hwnd) as i32;
             let mut client = RECT::default();
             let _ = GetClientRect(hwnd, &mut client);
+            if GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME.0 as isize != 0 {
+                let border = crate::docking::pixels(6, scale.max(96) as u32);
+                let left = point.x < border;
+                let right = point.x >= client.right - border;
+                let top = point.y < border;
+                let bottom = point.y >= client.bottom - border;
+                let edge = match (left, right, top, bottom) {
+                    (true, _, true, _) => Some(HTTOPLEFT),
+                    (true, _, _, true) => Some(HTBOTTOMLEFT),
+                    (_, true, true, _) => Some(HTTOPRIGHT),
+                    (_, true, _, true) => Some(HTBOTTOMRIGHT),
+                    (true, _, _, _) => Some(HTLEFT),
+                    (_, true, _, _) => Some(HTRIGHT),
+                    (_, _, true, _) => Some(HTTOP),
+                    (_, _, _, true) => Some(HTBOTTOM),
+                    _ => None,
+                };
+                if let Some(edge) = edge {
+                    return LRESULT(edge as isize);
+                }
+            }
             if client.right < 42 * scale / 96 || client.bottom < 42 * scale / 96 {
                 return LRESULT(HTCLIENT as isize);
             }
-            if point.y < 42 * scale / 96 && point.x < 160 * scale / 96 {
+            if point.y < 51 * scale / 96
+                && point.x < client.right - 107 * scale / 96
+                && GetPropW(hwnd, w!("Todo.Rust.Drawer")).0.is_null()
+            {
                 LRESULT(HTCAPTION as isize)
             } else {
                 hit

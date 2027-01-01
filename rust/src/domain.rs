@@ -20,19 +20,35 @@ pub struct Card {
     pub dark: bool,
     pub alpha: u32,
     pub progress_mode: u8,
+    pub tone: u8,
+    pub icon: u8,
+    #[serde(default = "legacy_theme")]
+    pub theme: u8,
+    pub expanded: bool,
+    pub auto_hide: bool,
+    pub effects: bool,
 }
 
 impl Default for Card {
     fn default() -> Self {
         Self {
-            name: "待办 · Rust 原型".into(),
+            name: "待办".into(),
             draft: String::new(),
             items: Vec::new(),
             dark: false,
             alpha: 75,
             progress_mode: 0,
+            tone: 0,
+            icon: 0,
+            theme: 0,
+            expanded: false,
+            auto_hide: true,
+            effects: true,
         }
     }
+}
+fn legacy_theme() -> u8 {
+    3
 }
 
 impl Card {
@@ -72,11 +88,13 @@ impl Snapshot {
         if self.version != 1 || self.cards.is_empty() || self.cards.len() > 1000 {
             return Err("不支持的数据版本或卡片数量".into());
         }
-        if self
-            .cards
-            .iter()
-            .any(|card| !(40..=98).contains(&card.alpha) || card.progress_mode > 3)
-        {
+        if self.cards.iter().any(|card| {
+            !(40..=98).contains(&card.alpha)
+                || card.progress_mode > 3
+                || card.tone > 3
+                || card.icon > 4
+                || card.theme > 3
+        }) {
             return Err("不透明度超出范围".into());
         }
         Ok(())
@@ -166,5 +184,21 @@ mod tests {
         services.tick(&mut cards, 14);
         services.tick(&mut cards, 100);
         assert_eq!(services.notifications.len(), 2);
+    }
+    #[test]
+    fn old_snapshot_defaults_preserve_explicit_dark() {
+        let snapshot:Snapshot=serde_json::from_str(r#"{"version":1,"cards":[{"name":"旧合成卡","dark":true,"alpha":75,"progress_mode":0,"items":[{"name":"旧任务"}]}]}"#).unwrap();
+        snapshot.validate().unwrap();
+        let card = &snapshot.cards[0];
+        assert!(card.dark);
+        assert_eq!(card.theme, 3);
+        assert_eq!(card.tone, 0);
+        assert_eq!(card.icon, 0);
+        assert!(card.auto_hide && card.effects);
+        assert!(!card.expanded);
+        let roundtrip: Snapshot =
+            serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        assert_eq!(snapshot, roundtrip);
+        assert_eq!(Card::default().theme, 0);
     }
 }

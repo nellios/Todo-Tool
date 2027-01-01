@@ -2,6 +2,10 @@
 
 用户已批准 Windows 11 x64 原生路线，当前有独立 Cargo 工程和可运行的 `TodoRust.exe`。这是验证高风险路径的原型，**尚未通过全部 P1 门槛，也不是现用 C# 版本的完整替代品**。实际结果、失败和待测项见 [HANDOFF.md](HANDOFF.md)。
 
+## 样式对齐状态
+
+本轮依据稳定 C# 的已批准样式实现，不再保留主界面实验按钮。规格与逐项证据见 [STYLE_ALIGNMENT.md](STYLE_ALIGNMENT.md)，退出生命周期诊断及最终验证见 [HANDOFF.md](HANDOFF.md) 最新章节。程序性检查和实体视觉验收分别记录；没有像素一致或完整替代 C# 的结论。
+
 ## 边界
 
 - Rust + windows-rs 的 windows crate、Win32 HWND、Direct2D/DirectWrite、原生 EDIT/LISTBOX/BUTTON 与 HMENU。系统 winsqlite3.dll，serde JSON 快照。无 WebView 或桌面框架。
@@ -24,7 +28,7 @@ $sandboxToken = [Guid]::NewGuid().ToString('N')
 ./target/x86_64-pc-windows-msvc/release/TodoRust.exe --sandbox $sandboxToken
 ```
 
-`--sandbox` 创建两张空卡，不放演示任务。通过原生快速输入按 Enter 添加，选择任务后完成/星标/编辑，抽屉保存或 Esc 取消。浅深色、不透明度 40/75/98、实色回退和胶囊样式按钮用于原型试验；卡片设置目前仅改卡片名称。贴边按钮和标题拖动可进入左/右/上收起路径。退出使用原型自己的菜单，窗口关闭只隐藏。
+`--sandbox` 创建两张空卡，不放演示任务。底部原生快速输入按 Enter 或加号添加；行内圆形完成、星标与正文编辑，底部折叠已完成。设置/任务使用可滚动底部抽屉，保存或 Esc/外点取消；支持本地日期、HH:mm、日历年月导航与仅时钟按钮打开的时分滚轴。设置包含主题、四强调色、五图标、连续 40–98% 原生 slider、吸边样式/开关。主界面不再有试验按钮；仅桌面、登录启动明确不可用，系统通知没有接入。
 
 `--sandbox <GUID-N>` 数据固定在 `%TEMP%/TodoRust-Prototype-<小写GUID>/todo.db`，与默认入口及 C# 分离。临时标识归一化大小写；拒绝非法参数和目录重解析点。**本轮不要无参数启动**，以便验证一直保持临时数据边界。
 
@@ -38,10 +42,10 @@ $sandboxToken = [Guid]::NewGuid().ToString('N')
 
 ## 模块与阅读顺序
 
-- `src/domain.rs`：原型快照、任务/草稿、fake 时钟驱动提醒；本地日期 UI 与实际提醒调度尚未接入。
+- `src/domain.rs` / `deadline.rs`：serde 缺省兼容快照、任务/草稿、fake 提醒与本地日期转换；没有真实系统通知调度。
 - `src/store.rs`：UTF-16、connection/statement 生命周期、原子替换、损坏拒绝与 SQLite 错误。
 - `src/platform.rs` / `input.rs`：Win32 消息队列、DPI、原生输入 subclass、IME 防重与回调异常边界。应用状态只归主消息循环持有，不在 HWND user data 放可变 Rust 指针。
-- `src/app.rs` / `render.rs` / `menu.rs`：卡片/抽屉状态、窗口与 GDI/COM 资源、D2D/DWrite、原生菜单和独立图标。
+- `src/app.rs` / `view.rs` / `controls.rs`：应用事件、原生可命名控件、任务行与抽屉；`surface.rs` / `drawing.rs` / `style.rs` 为分层 D2D/DWrite 绘制和主题，`menu.rs` 保留原生菜单与独立图标。
 - `src/docking.rs` / `smoke.rs`：纯布局/时序、真实 HWND 程序驱动检查和跨进程报告。
 
 [DECISIONS.md](DECISIONS.md) 记录批准结论；[BASELINE.md](BASELINE.md) 是完整 C# 行为对照；[PLAN.md](PLAN.md) 是 P1-A–F 和后续阶段门槛；[RESEARCH.md](RESEARCH.md) 保留候选比较；[DEPENDENCIES.md](DEPENDENCIES.md) 记录最终依赖；[HANDOFF.md](HANDOFF.md) 是当前状态。根 README 和 V6 仍描述 C#，不能把其旧测试数当作 Rust 结果。

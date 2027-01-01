@@ -10,6 +10,8 @@ use std::os::windows::fs::MetadataExt;
 use std::{path::PathBuf, time::Instant};
 #[path = "regression.rs"]
 mod regression;
+#[path = "style_checks.rs"]
+mod style_checks;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Fault {
@@ -173,13 +175,13 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         ]);
         unsafe {
             SendMessageW(
-                app.views[0].control(101),
-                LB_SETCURSEL,
+                app.views[0].control(crate::view::ROW_BASE),
+                BM_CLICK,
                 WPARAM(0),
                 LPARAM(0),
             );
         }
-        app.open_drawer(0)?;
+        app.flush_events()?;
         let drawer = app.views[0].control(DRAWER);
         ensure(unsafe { GetFocus() } == drawer, "抽屉原生焦点")?;
         platform::set_text(drawer, "取消改名")?;
@@ -242,47 +244,71 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         enter(app, app.views[0].control(DRAWER), 0)?;
         ensure(app.snapshot.cards[0].name == "隔离卡片", "卡片名称设置保存")?;
         checks.extend(["native_edit_undo", "card_name_settings_drawer"]);
-        for command in [110, 111, 111, 111, 112, 112, 110] {
-            let before = app.snapshot.cards[0].clone();
-            let effects = app.views[0].effects;
+        for (theme, alpha, effects) in [(2, 40, false), (1, 75, true), (2, 98, true), (1, 75, true)]
+        {
             let failures = app.runtime_failures;
+            app.command(4, false)?;
+            crate::menu::arm_smoke_selection(theme);
             unsafe {
-                SendMessageW(owner, WM_COMMAND, WPARAM(command), LPARAM(0));
+                SendMessageW(
+                    owner,
+                    WM_COMMAND,
+                    WPARAM(crate::view::DARK as usize),
+                    LPARAM(0),
+                );
+            }
+            app.flush_events()?;
+            let slider = app.views[0].control(crate::view::ALPHA);
+            unsafe {
+                SendMessageW(
+                    slider,
+                    windows::Win32::UI::Controls::TBM_SETPOS,
+                    WPARAM(1),
+                    LPARAM(alpha),
+                );
+                SendMessageW(owner, WM_HSCROLL, WPARAM(0), LPARAM(slider.0 as isize));
+            }
+            app.flush_events()?;
+            if app.views[0].effects != effects {
+                unsafe {
+                    SendMessageW(
+                        app.views[0].control(crate::view::EFFECTS),
+                        BM_CLICK,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+                app.flush_events()?;
+            }
+            unsafe {
+                SendMessageW(
+                    app.views[0].control(crate::view::SAVE),
+                    BM_CLICK,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
             app.flush_events()?;
             ensure(
                 app.runtime_failures == failures && app.error.is_none(),
-                "主题命令无运行期错误",
+                "真实设置表单保存无运行期错误",
             )?;
-            match command {
-                110 => ensure(app.snapshot.cards[0].dark != before.dark, "主题确实切换")?,
-                111 => ensure(
-                    app.snapshot.cards[0].alpha
-                        == match before.alpha {
-                            40 => 75,
-                            75 => 98,
-                            _ => 40,
-                        },
-                    "不透明度确实切换",
-                )?,
-                112 => {
-                    ensure(app.views[0].effects != effects, "材质开关确实切换")?;
-                    if !app.views[0].effects {
-                        ensure(!app.views[0].renderer.backdrop, "实色分支禁用材质")?;
-                    }
-                }
-                _ => unreachable!(),
+            ensure(
+                app.snapshot.cards[0].dark == (theme == 2)
+                    && app.snapshot.cards[0].alpha == alpha as u32
+                    && app.views[0].effects == effects,
+                "主题、连续滑块与材质确实应用",
+            )?;
+            if !effects {
+                ensure(!app.views[0].renderer.backdrop, "实色分支禁用材质")?;
             }
             paint_checked(app, 0)?;
-            render_states.push(serde_json::json!({
-                "command": command, "dark": app.snapshot.cards[0].dark,
-                "alpha": app.snapshot.cards[0].alpha, "effects": app.views[0].effects,
-                "backdrop": app.views[0].renderer.backdrop,
-                "successful_frames": app.views[0].renderer.frames,
-                "paint_failures": app.paint_failures, "runtime_failures": app.runtime_failures,
-            }));
+            render_states.push(serde_json::json!({"theme":theme,"dark":app.snapshot.cards[0].dark,"alpha":app.snapshot.cards[0].alpha,"effects":effects,"backdrop":app.views[0].renderer.backdrop,"successful_frames":app.views[0].renderer.frames,"paint_failures":app.paint_failures,"runtime_failures":app.runtime_failures}));
         }
         checks.push("theme_alpha_and_solid_render_calls");
+        render_states.push(style_checks::run(app)?);
+        eprintln!("smoke: style controls passed");
+        checks.push("csharp_style_native_controls_and_deadlines");
         app.dock(0, Edge::Left)?;
         platform::set_text(quick, "编辑暂停收起")?;
         app.flush_events()?;
@@ -338,9 +364,11 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
             "隐藏的溢出卡可由命令召回",
         )?;
         let (regression_checks, evidence) = regression::run(app, config)?;
+        eprintln!("smoke: native regressions passed");
         checks.extend(regression_checks);
         regression_evidence = Some(evidence);
         app.views.truncate(2);
+        eprintln!("smoke: isolated extra windows closed");
         app.snapshot.cards.truncate(2);
         app.reveal(0)?;
         app.reveal(1)?;
@@ -351,6 +379,15 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         ensure(app.save(), "临时 SQLite 保存")?;
     } else {
         ensure(app.snapshot.cards[0].items.len() == 2, "跨进程任务恢复")?;
+        ensure(
+            app.snapshot.cards[0].alpha == 67
+                && app.snapshot.cards[0].tone == 2
+                && app.snapshot.cards[0].icon == 3
+                && app.snapshot.cards[0].items[0].due_seconds
+                    == crate::deadline::compose("2032-02-29", "09:03")?
+                && app.snapshot.cards[0].items[0].minutes == Some(15),
+            "新增样式和截止字段跨进程恢复",
+        )?;
         ensure(
             app.snapshot.cards[0].draft == "保存失败恢复草稿𠮷",
             "保存失败后解锁重启恢复",
@@ -376,6 +413,7 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         checks.push("cross_process_sqlite_restore");
     }
     let menu = Menu::tray().map_err(|error| error.to_string())?;
+    eprintln!("smoke: final tray checks");
     let light_menu = menu.smoke_show(owner, false)?;
     let dark_menu = menu.smoke_show(owner, true)?;
     ensure(
@@ -434,6 +472,7 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
     )
     .map_err(|error| error.to_string())?;
     app.quit();
+    eprintln!("smoke: isolated instance saved and exiting");
     ensure(app.exiting, "正常保存后退出")?;
     Ok(())
 }

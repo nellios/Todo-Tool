@@ -1,350 +1,22 @@
+pub use crate::view::{DRAWER, QUICK};
 use crate::{
     docking::{self, Edge, HoverDelay},
     domain::{Card, Snapshot},
     input,
     menu::{Menu, Tray},
     platform::{self, Event},
-    render::Renderer,
     store::Store,
+    view::*,
 };
 use std::time::Instant;
 use windows::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
         System::LibraryLoader::*,
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
-
-pub const QUICK: u16 = 100;
-const LIST: u16 = 101;
-const DONE: u16 = 102;
-const STAR: u16 = 103;
-const EDIT: u16 = 104;
-pub const DRAWER: u16 = 105;
-const SAVE: u16 = 106;
-const CANCEL: u16 = 107;
-const MENU: u16 = 108;
-const NEW: u16 = 109;
-const DARK: u16 = 110;
-const ALPHA: u16 = 111;
-const EFFECTS: u16 = 112;
-const LICENSES: u16 = 113;
-const LEFT: u16 = 114;
-const RIGHT: u16 = 115;
-const TOP: u16 = 116;
-const PROGRESS: u16 = 117;
-
-struct Control {
-    hwnd: HWND,
-    id: u16,
-    bounds: [i32; 4],
-}
-
-#[derive(Clone, Copy)]
-pub enum DrawerMode {
-    Task(usize),
-    Card,
-}
-
-pub struct View {
-    pub hwnd: HWND,
-    controls: Vec<Control>,
-    font: HFONT,
-    pub renderer: Renderer,
-    pub drawer: Option<DrawerMode>,
-    pub effects: bool,
-    edge: Edge,
-    pub folded: bool,
-    pub hidden: bool,
-    pub(crate) expanded_rect: RECT,
-    hide: HoverDelay,
-    open: HoverDelay,
-    pub(crate) overflow: Vec<usize>,
-}
-
-impl View {
-    fn create(index: usize, card: &Card) -> Result<Self, String> {
-        let renderer = Renderer::new().map_err(|error| error.to_string())?;
-        let hwnd = platform::create_window(index)?;
-        let mut view = Self {
-            hwnd,
-            controls: Vec::new(),
-            font: HFONT::default(),
-            renderer,
-            drawer: None,
-            effects: true,
-            edge: Edge::None,
-            folded: false,
-            hidden: false,
-            expanded_rect: RECT::default(),
-            hide: HoverDelay::default(),
-            open: HoverDelay::default(),
-            overflow: Vec::new(),
-        };
-        view.add(
-            QUICK,
-            "输入待办，Enter 连续添加",
-            w!("EDIT"),
-            WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            [14, 54, 322, 28],
-        )?;
-        view.add(
-            LIST,
-            "任务列表",
-            w!("LISTBOX"),
-            WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32),
-            [14, 92, 322, 160],
-        )?;
-        for (id, name, bounds) in [
-            (DONE, "完成/恢复", [14, 260, 100, 28]),
-            (STAR, "星标", [122, 260, 86, 28]),
-            (EDIT, "编辑", [216, 260, 120, 28]),
-            (MENU, "菜单", [220, 8, 54, 28]),
-            (NEW, "新卡", [282, 8, 54, 28]),
-            (LEFT, "左贴边", [14, 298, 100, 28]),
-            (RIGHT, "右贴边", [122, 298, 100, 28]),
-            (TOP, "上贴边", [230, 298, 106, 28]),
-            (DARK, "浅/深色", [14, 336, 100, 28]),
-            (ALPHA, "不透明度", [122, 336, 100, 28]),
-            (EFFECTS, "材质/实色", [230, 336, 106, 28]),
-            (LICENSES, "第三方许可", [14, 376, 120, 28]),
-            (PROGRESS, "胶囊样式", [150, 376, 186, 28]),
-            (SAVE, "保存任务", [14, 340, 152, 30]),
-            (CANCEL, "取消 · Esc", [182, 340, 154, 30]),
-        ] {
-            view.add(
-                id,
-                name,
-                w!("BUTTON"),
-                WINDOW_STYLE(BS_PUSHBUTTON as u32),
-                bounds,
-            )?;
-        }
-        view.add(
-            DRAWER,
-            "编辑任务标题",
-            w!("EDIT"),
-            WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            [14, 296, 322, 30],
-        )?;
-        input::attach(view.control(QUICK))?;
-        input::attach(view.control(DRAWER))?;
-        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                docking::pixels(354, dpi),
-                docking::pixels(464, dpi),
-                SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        view.layout()?;
-        view.sync(card)?;
-        view.renderer.appearance(hwnd, card, true);
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
-        Ok(view)
-    }
-
-    fn add(
-        &mut self,
-        id: u16,
-        name: &str,
-        class: PCWSTR,
-        style: WINDOW_STYLE,
-        bounds: [i32; 4],
-    ) -> Result<(), String> {
-        let name = platform::wide(name);
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                class,
-                PCWSTR(name.as_ptr()),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
-                0,
-                0,
-                1,
-                1,
-                self.hwnd,
-                HMENU(id as usize as *mut _),
-                GetModuleHandleW(None).map_err(|error| error.to_string())?,
-                None,
-            )
-            .map_err(|error| error.to_string())?
-        };
-        self.controls.push(Control { hwnd, id, bounds });
-        Ok(())
-    }
-
-    pub fn control(&self, id: u16) -> HWND {
-        self.controls
-            .iter()
-            .find(|control| control.id == id)
-            .map(|control| control.hwnd)
-            .unwrap_or_default()
-    }
-
-    fn layout(&mut self) -> Result<(), String> {
-        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-        let font = unsafe {
-            CreateFontW(
-                -docking::pixels(14, dpi),
-                0,
-                0,
-                0,
-                FW_NORMAL.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.0 as u32,
-                OUT_DEFAULT_PRECIS.0 as u32,
-                CLIP_DEFAULT_PRECIS.0 as u32,
-                CLEARTYPE_QUALITY.0 as u32,
-                DEFAULT_PITCH.0 as u32,
-                w!("Microsoft YaHei UI"),
-            )
-        };
-        if font.0.is_null() {
-            return Err("无法创建系统字体".into());
-        }
-        let previous = std::mem::replace(&mut self.font, font);
-        for control in &self.controls {
-            let [left, top, width, height] =
-                control.bounds.map(|value| docking::pixels(value, dpi));
-            unsafe {
-                let _ = SetWindowPos(
-                    control.hwnd,
-                    None,
-                    left,
-                    top,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                );
-                SendMessageW(control.hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-            }
-        }
-        if !previous.0.is_null() {
-            unsafe {
-                let _ = DeleteObject(previous);
-            }
-        }
-        self.visibility();
-        Ok(())
-    }
-
-    fn place_frame(&self, expanded: bool, rect: RECT) -> Result<(), String> {
-        unsafe {
-            let mut previous_rect = RECT::default();
-            GetWindowRect(self.hwnd, &mut previous_rect).map_err(|error| error.to_string())?;
-            let previous_style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
-            let style = if expanded {
-                previous_style | WS_THICKFRAME.0 as isize
-            } else {
-                previous_style & !(WS_THICKFRAME.0 as isize)
-            };
-            SetLastError(ERROR_SUCCESS);
-            if SetWindowLongPtrW(self.hwnd, GWL_STYLE, style) == 0
-                && GetLastError() != ERROR_SUCCESS
-            {
-                return Err(windows::core::Error::from_win32().to_string());
-            }
-            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED;
-            if let Err(error) = platform::place(
-                self.hwnd,
-                None,
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                flags,
-            ) {
-                let original_error = error.to_string();
-                SetWindowLongPtrW(self.hwnd, GWL_STYLE, previous_style);
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    None,
-                    previous_rect.left,
-                    previous_rect.top,
-                    previous_rect.right - previous_rect.left,
-                    previous_rect.bottom - previous_rect.top,
-                    flags,
-                );
-                return Err(original_error);
-            }
-        }
-        Ok(())
-    }
-
-    fn visibility(&self) {
-        for control in &self.controls {
-            let drawer_control = [DRAWER, SAVE, CANCEL].contains(&control.id);
-            let show = !self.folded
-                && if drawer_control {
-                    self.drawer.is_some()
-                } else {
-                    self.drawer.is_none()
-                };
-            unsafe {
-                let _ = ShowWindow(control.hwnd, if show { SW_SHOWNA } else { SW_HIDE });
-            }
-        }
-    }
-
-    pub(crate) fn sync(&self, card: &Card) -> Result<(), String> {
-        platform::set_text(self.control(QUICK), &card.draft)?;
-        unsafe {
-            SendMessageW(self.control(LIST), LB_RESETCONTENT, WPARAM(0), LPARAM(0));
-            for entry in &card.items {
-                let name = platform::wide(&format!(
-                    "{}{} {}",
-                    if entry.done { "✓" } else { "○" },
-                    if entry.star { " ★" } else { "" },
-                    entry.name
-                ));
-                SendMessageW(
-                    self.control(LIST),
-                    LB_ADDSTRING,
-                    WPARAM(0),
-                    LPARAM(name.as_ptr() as isize),
-                );
-            }
-        }
-        Ok(())
-    }
-
-    fn selected(&self) -> Option<usize> {
-        let index =
-            unsafe { SendMessageW(self.control(LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)) }.0;
-        usize::try_from(index).ok()
-    }
-
-    fn redraw(&self) {
-        unsafe {
-            let _ = InvalidateRect(self.hwnd, None, false);
-        }
-    }
-}
-
-impl Drop for View {
-    fn drop(&mut self) {
-        self.renderer.release_target();
-        unsafe {
-            let _ = DestroyWindow(self.hwnd);
-            if !self.font.0.is_null() {
-                let _ = DeleteObject(self.font);
-            }
-        }
-    }
-}
 
 pub struct Application {
     pub snapshot: Snapshot,
@@ -368,7 +40,12 @@ pub struct Application {
 impl Application {
     pub fn new(store: Store, isolated: bool) -> Result<Self, String> {
         platform::initialize()?;
-        let snapshot = store.load()?;
+        let mut snapshot = store.load()?;
+        for card in &mut snapshot.cards {
+            if card.theme == 0 {
+                card.dark = platform::system_dark();
+            }
+        }
         let mut app = Self {
             snapshot,
             views: Vec::new(),
@@ -400,7 +77,10 @@ impl Application {
     }
 
     pub fn add_card(&mut self) -> Result<(), String> {
-        let card = Card::default();
+        let card = Card {
+            dark: platform::system_dark(),
+            ..Default::default()
+        };
         let view = View::create(self.views.len(), &card)?;
         self.views.push(view);
         self.snapshot.cards.push(card);
@@ -471,7 +151,16 @@ impl Application {
             | Event::Dpi(hwnd, _)
             | Event::Menu(hwnd)
             | Event::TrayMenu(hwnd)
-            | Event::Recent(hwnd) => hwnd,
+            | Event::Recent(hwnd)
+            | Event::Scroll(hwnd, _, _)
+            | Event::ScrollTo(hwnd, _, _)
+            | Event::Slider(hwnd, _, _)
+            | Event::PopupOutside(hwnd, _)
+            | Event::Pointer(hwnd, _, _)
+            | Event::Resize(hwnd)
+            | Event::ControlError(hwnd, _) => hwnd,
+            Event::Reorder(hwnd, _, _) => hwnd,
+            Event::Deactivate(hwnd) | Event::Appearance(hwnd) => hwnd,
             _ => return Ok(()),
         };
         if self.license_window == Some(hwnd) && matches!(event, Event::Close(_)) {
@@ -482,13 +171,21 @@ impl Application {
             return Ok(());
         }
         let Some(index) = self.views.iter().position(|view| {
-            view.hwnd == hwnd || view.control(QUICK) == hwnd || view.control(DRAWER) == hwnd
+            view.hwnd == hwnd
+                || view
+                    .control_ids()
+                    .iter()
+                    .any(|id| view.control(*id) == hwnd)
         }) else {
             return Ok(());
         };
         match event {
             Event::Paint(_) => {
                 let view = &mut self.views[index];
+                if view.storage_error != self.error.is_some() {
+                    view.storage_error = self.error.is_some();
+                    view.layout()?;
+                }
                 let mut card = self.snapshot.cards[index].clone();
                 if !view.overflow.is_empty() {
                     card.name = format!("+{} 张卡片", view.overflow.len());
@@ -496,9 +193,25 @@ impl Application {
                 if let Err(error) = view.renderer.paint(
                     view.hwnd,
                     &card,
-                    view.drawer.is_some(),
+                    view.drawer.map(|mode| match mode {
+                        DrawerMode::Task(_) => "编辑待办",
+                        DrawerMode::NewTask => "截止时间与提醒",
+                        DrawerMode::Card => "卡片设置",
+                        DrawerMode::NewCard => "新建卡片",
+                    }),
                     view.folded,
-                    self.error.as_deref().or(self.ui_error.as_deref()),
+                    self.error.as_deref().or(if view.error.is_empty() {
+                        None
+                    } else {
+                        Some(view.error.as_str())
+                    }),
+                    crate::render::Scene {
+                        offset: view.motion_offset(),
+                        list_offset: view.list_offset,
+                        list_overflow: view.list_content > view.layout_spec.list[3],
+                        hovered: view.hovered,
+                        drawer_offset: view.drawer_offset(),
+                    },
                 ) {
                     self.paint_failures = self.paint_failures.saturating_add(1);
                     self.record_runtime_error(format!("绘制失败，等待重建：{error}"));
@@ -506,7 +219,7 @@ impl Application {
             }
             Event::Submit(edit) => {
                 self.recent = index;
-                if edit == self.views[index].control(DRAWER) {
+                if self.views[index].drawer.is_some() {
                     self.save_drawer(index)?;
                 } else {
                     let value = platform::text(edit);
@@ -520,7 +233,80 @@ impl Application {
                     }
                 }
             }
-            Event::Escape(_) => self.close_drawer(index),
+            Event::Escape(_) => {
+                if self.views[index].wheel_open || self.views[index].calendar_open {
+                    self.views[index].popups_close();
+                } else {
+                    self.close_drawer(index);
+                }
+            }
+            Event::Resize(_) => self.views[index].layout()?,
+            Event::Deactivate(_) => self.views[index].popups_close(),
+            Event::Appearance(_) => {
+                let card = &mut self.snapshot.cards[index];
+                if card.theme == 0 {
+                    card.dark = platform::system_dark();
+                }
+                let view = &mut self.views[index];
+                view.sync(card)?;
+                view.renderer.appearance(view.hwnd, card, view.effects);
+                view.redraw();
+            }
+            Event::Reorder(_, source, target) => {
+                if source >= ROW_BASE && target >= ROW_BASE {
+                    let source = ((source - ROW_BASE) / 3) as usize;
+                    let target = ((target - ROW_BASE) / 3) as usize;
+                    let entries = &mut self.snapshot.cards[index].items;
+                    if source != target
+                        && source < entries.len()
+                        && target < entries.len()
+                        && entries[source].done == entries[target].done
+                    {
+                        let entry = entries.remove(source);
+                        entries.insert(target, entry);
+                        self.views[index].sync(&self.snapshot.cards[index])?;
+                        self.save();
+                    }
+                }
+            }
+            Event::ControlError(_, error) => {
+                self.paint_failures = self.paint_failures.saturating_add(1);
+                self.record_runtime_error(error);
+            }
+            Event::Pointer(_, horizontal, vertical) => {
+                let view = &mut self.views[index];
+                let dpi = unsafe { GetDpiForWindow(view.hwnd) }.max(96) as i32;
+                let dip = vertical * 96 / dpi;
+                if view.drawer.is_some() && horizontal >= 0 && dip < view.layout_spec.panel {
+                    self.close_drawer(index);
+                } else {
+                    view.popups_close();
+                }
+            }
+            Event::PopupOutside(_, id) => {
+                if ![
+                    CLOCK,
+                    HOURS,
+                    MINUTES,
+                    WHEEL,
+                    DATE_BUTTON,
+                    CALENDAR,
+                    MONTH_PREV,
+                    MONTH_NEXT,
+                    MONTH_LABEL,
+                ]
+                .contains(&id)
+                    && !(DAY_BASE..DAY_BASE + 42).contains(&id)
+                {
+                    self.views[index].popups_close();
+                }
+            }
+            Event::Scroll(_, id, delta) => self.scroll_ui(index, id, delta, false)?,
+            Event::ScrollTo(_, id, value) => self.scroll_ui(index, id, value, true)?,
+            Event::Slider(_, ALPHA, value) => {
+                self.views[index].staged.alpha = value.clamp(40, 98);
+                self.views[index].settings_labels()?;
+            }
             Event::Click(_) => {
                 if self.views[index].folded {
                     self.reveal(index)?;
@@ -559,81 +345,7 @@ impl Application {
                 view.expanded_rect = bounds;
                 view.redraw();
             }
-            Event::Command(_, id, notification) => {
-                if notification == BN_CLICKED as u16
-                    || id == LIST && notification == LBN_SELCHANGE as u16
-                    || id == QUICK && unsafe { GetFocus() } == self.views[index].control(QUICK)
-                {
-                    self.recent = index;
-                }
-                match id {
-                    QUICK if notification == EN_CHANGE as u16 => {
-                        self.snapshot.cards[index].draft =
-                            platform::text(self.views[index].control(QUICK));
-                        self.dirty_since = Some(Instant::now());
-                    }
-                    MENU => {
-                        self.menu_open = true;
-                        let selected = Menu::tray()
-                            .map_err(|error| error.to_string())?
-                            .show(self.views[index].hwnd, self.snapshot.cards[index].dark)?;
-                        self.menu_open = false;
-                        self.command(selected.command, false)?;
-                    }
-                    NEW => self.add_card()?,
-                    DONE | STAR => {
-                        if let Some(selected) = self.views[index].selected() {
-                            if let Some(entry) = self.snapshot.cards[index].items.get_mut(selected)
-                            {
-                                if id == DONE {
-                                    entry.done = !entry.done;
-                                } else {
-                                    entry.star = !entry.star;
-                                }
-                            }
-                            self.views[index].sync(&self.snapshot.cards[index])?;
-                            self.save();
-                            self.views[index].redraw();
-                        }
-                    }
-                    EDIT => self.open_drawer(index)?,
-                    SAVE => self.save_drawer(index)?,
-                    CANCEL => self.close_drawer(index),
-                    DARK | ALPHA | EFFECTS | PROGRESS => {
-                        let card = &mut self.snapshot.cards[index];
-                        if id == PROGRESS {
-                            card.progress_mode = (card.progress_mode + 1) % 4;
-                        }
-                        if id == DARK {
-                            card.dark = !card.dark;
-                        }
-                        if id == ALPHA {
-                            card.alpha = match card.alpha {
-                                40 => 75,
-                                75 => 98,
-                                _ => 40,
-                            };
-                        }
-                        let view = &mut self.views[index];
-                        if id == EFFECTS {
-                            view.effects = !view.effects;
-                        }
-                        view.renderer.appearance(view.hwnd, card, view.effects);
-                        view.redraw();
-                        self.save();
-                    }
-                    LEFT | RIGHT | TOP => self.dock(
-                        index,
-                        match id {
-                            LEFT => Edge::Left,
-                            RIGHT => Edge::Right,
-                            _ => Edge::Top,
-                        },
-                    )?,
-                    LICENSES => self.licenses()?,
-                    _ => {}
-                }
-            }
+            Event::Command(_, id, notification) => self.ui_command(index, id, notification)?,
             Event::Menu(_) | Event::TrayMenu(_) => {
                 if matches!(event, Event::Menu(_)) {
                     self.recent = index;
@@ -658,46 +370,174 @@ impl Application {
         let Some(selected) = self.views[index].selected() else {
             return Ok(());
         };
-        let Some(entry) = self.snapshot.cards[index].items.get(selected) else {
-            return Ok(());
-        };
-        platform::set_text(self.views[index].control(DRAWER), &entry.name)?;
-        self.views[index].drawer = Some(DrawerMode::Task(selected));
-        platform::set_text(self.views[index].control(SAVE), "保存任务")?;
-        self.views[index].visibility();
-        self.views[index].redraw();
+        self.open_task(index, Some(selected))
+    }
+    fn open_task(&mut self, index: usize, selected: Option<usize>) -> Result<(), String> {
+        let card = &self.snapshot.cards[index];
+        let entry = selected.and_then(|selected| card.items.get(selected));
+        let name = entry
+            .map(|entry| entry.name.as_str())
+            .unwrap_or(&card.draft)
+            .to_string();
+        let (date, time) = crate::deadline::fields(entry.and_then(|entry| entry.due_seconds));
+        let reminder = entry.and_then(|entry| entry.minutes);
+        let view = &mut self.views[index];
+        view.drawer = Some(
+            selected
+                .map(DrawerMode::Task)
+                .unwrap_or(DrawerMode::NewTask),
+        );
+        view.form_offset = 0;
+        view.error.clear();
+        view.preview.clear();
+        view.popups_close();
+        view.reminder = [None, Some(0), Some(5), Some(15), Some(30), Some(60)]
+            .iter()
+            .position(|value| *value == reminder)
+            .unwrap_or(0);
+        view.drawer_started = platform::animations_enabled().then(Instant::now);
+        platform::set_text(view.control(DRAWER), &name)?;
+        platform::set_text(view.control(DATE), &date)?;
+        platform::set_text(view.control(TIME), &time)?;
+        platform::set_text(
+            view.control(REMINDER),
+            [
+                "不提醒",
+                "截止时",
+                "提前 5 分钟",
+                "提前 15 分钟",
+                "提前 30 分钟",
+                "提前 1 小时",
+            ][view.reminder],
+        )?;
+        platform::set_text(
+            view.control(210),
+            "提醒选项仅保存在本地；系统通知尚未接入。",
+        )?;
+        view.layout()?;
+        view.redraw();
         unsafe {
-            let _ = SetFocus(self.views[index].control(DRAWER));
+            let _ = SetFocus(view.control(DRAWER));
         }
         Ok(())
     }
-
-    pub fn close_drawer(&mut self, index: usize) {
-        self.views[index].drawer = None;
-        self.views[index].visibility();
-        self.views[index].redraw();
+    fn open_settings(&mut self, index: usize, create: bool) -> Result<(), String> {
+        let mut card = if create {
+            Card::default()
+        } else {
+            self.snapshot.cards[index].clone()
+        };
+        if card.theme == 3 {
+            card.theme = if card.dark { 2 } else { 1 };
+        } else if card.theme == 0 {
+            card.dark = platform::system_dark();
+        }
+        let view = &mut self.views[index];
+        view.staged = card.clone();
+        view.drawer = Some(if create {
+            DrawerMode::NewCard
+        } else {
+            DrawerMode::Card
+        });
+        view.drawer_started = platform::animations_enabled().then(Instant::now);
+        view.form_offset = 0;
+        view.error.clear();
+        view.preview.clear();
+        view.popups_close();
+        platform::set_text(view.control(DRAWER), if create { "" } else { &card.name })?;
+        view.settings_labels()?;
+        view.layout()?;
+        view.redraw();
         unsafe {
-            let _ = SetFocus(self.views[index].control(QUICK));
+            let _ = SetFocus(view.control(DRAWER));
+        }
+        Ok(())
+    }
+    pub fn close_drawer(&mut self, index: usize) {
+        let view = &mut self.views[index];
+        view.drawer = None;
+        view.drawer_started = None;
+        view.popups_close();
+        view.error.clear();
+        view.preview.clear();
+        view.visibility();
+        view.redraw();
+        unsafe {
+            let _ = SetFocus(view.control(QUICK));
         }
     }
-
     fn save_drawer(&mut self, index: usize) -> Result<(), String> {
         let Some(mode) = self.views[index].drawer else {
             return Ok(());
         };
-        let value = platform::text(self.views[index].control(DRAWER));
-        if value.trim().is_empty() {
+        let name = platform::text(self.views[index].control(DRAWER))
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            self.views[index].error = "请输入名称".into();
+            self.views[index].layout()?;
+            self.views[index].redraw();
             return Ok(());
         }
         match mode {
-            DrawerMode::Task(selected) => {
-                if let Some(entry) = self.snapshot.cards[index].items.get_mut(selected) {
-                    entry.name = value.trim().into();
+            DrawerMode::Task(_) | DrawerMode::NewTask => {
+                let due = match crate::deadline::compose(
+                    &platform::text(self.views[index].control(DATE)),
+                    &platform::text(self.views[index].control(TIME)),
+                ) {
+                    Ok(due) => due,
+                    Err(error) => {
+                        self.views[index].error = error;
+                        self.views[index].layout()?;
+                        self.views[index].redraw();
+                        return Ok(());
+                    }
+                };
+                let minutes = if due.is_some() {
+                    [None, Some(0), Some(5), Some(15), Some(30), Some(60)]
+                        [self.views[index].reminder]
+                } else {
+                    None
+                };
+                if let DrawerMode::Task(selected) = mode {
+                    if let Some(entry) = self.snapshot.cards[index].items.get_mut(selected) {
+                        entry.name = name;
+                        if entry.due_seconds != due || entry.minutes != minutes {
+                            entry.sent = false;
+                        }
+                        entry.due_seconds = due;
+                        entry.minutes = minutes;
+                    }
+                } else {
+                    self.snapshot.cards[index].items.insert(
+                        0,
+                        crate::domain::Entry {
+                            name,
+                            due_seconds: due,
+                            minutes,
+                            ..Default::default()
+                        },
+                    );
+                    self.snapshot.cards[index].draft.clear();
                 }
             }
-            DrawerMode::Card => self.snapshot.cards[index].name = value.trim().into(),
+            DrawerMode::Card => {
+                self.views[index].staged.name = name;
+                self.snapshot.cards[index] = self.views[index].staged.clone();
+            }
+            DrawerMode::NewCard => {
+                let mut card = self.views[index].staged.clone();
+                card.name = name;
+                let view = View::create(self.views.len(), &card)?;
+                self.views.push(view);
+                self.snapshot.cards.push(card);
+            }
         }
         self.views[index].sync(&self.snapshot.cards[index])?;
+        self.views[index].effects = self.snapshot.cards[index].effects;
+        let view = &mut self.views[index];
+        view.renderer
+            .appearance(view.hwnd, &self.snapshot.cards[index], view.effects);
         self.close_drawer(index);
         self.save();
         Ok(())
@@ -721,21 +561,13 @@ impl Application {
                     self.hide_card(index);
                 }
             }
-            3 => self.add_card()?,
+            3 => {
+                self.reveal(self.recent)?;
+                self.open_settings(self.recent, true)?;
+            }
             4 => {
                 self.reveal(self.recent)?;
-                let index = self.recent;
-                platform::set_text(
-                    self.views[index].control(DRAWER),
-                    &self.snapshot.cards[index].name,
-                )?;
-                platform::set_text(self.views[index].control(SAVE), "保存卡片名称")?;
-                self.views[index].drawer = Some(DrawerMode::Card);
-                self.views[index].visibility();
-                unsafe {
-                    let _ = SetFocus(self.views[index].control(DRAWER));
-                }
-                self.views[self.recent].redraw();
+                self.open_settings(self.recent, false)?;
             }
             5 => self.quit(),
             _ => {}
@@ -787,6 +619,10 @@ impl Application {
             view.place_frame(true, view.expanded_rect)?;
             view.folded = false;
             view.overflow.clear();
+            if platform::animations_enabled() {
+                view.motion = Some((Instant::now(), true));
+            }
+            view.layout()?;
             view.visibility();
             view.redraw();
         }
@@ -807,6 +643,7 @@ impl Application {
         }
         let rect = platform::rect(view.hwnd);
         view.place_frame(false, rect)?;
+        view.motion = None;
         view.expanded_rect = rect;
         view.folded = true;
         view.visibility();
@@ -891,6 +728,22 @@ impl Application {
             self.save();
         }
         let now = self.started.elapsed().as_millis() as u64;
+        unsafe {
+            SetTimer(
+                self.views[0].hwnd,
+                1,
+                if self
+                    .views
+                    .iter()
+                    .any(|view| view.motion.is_some() || view.drawer_started.is_some())
+                {
+                    16
+                } else {
+                    50
+                },
+                None,
+            );
+        }
         let cursor = match platform::cursor_position() {
             Ok(cursor) => cursor,
             Err(error) => {
@@ -912,6 +765,17 @@ impl Application {
                 && cursor.x < rect.right
                 && cursor.y >= rect.top
                 && cursor.y < rect.bottom;
+            if view.hovered != over {
+                view.hovered = over;
+                view.redraw();
+            }
+            if let Some(start) = view.drawer_started {
+                if start.elapsed().as_millis() >= 210 {
+                    view.drawer_started = None;
+                }
+                view.layout()?;
+                view.redraw();
+            }
             let focus = unsafe { GetFocus() };
             let busy = self.menu_open
                 || view.drawer.is_some()
@@ -919,6 +783,24 @@ impl Application {
                 || unsafe { !GetCapture().0.is_null() }
                 || focus == view.control(DRAWER)
                 || focus == view.control(QUICK) && !platform::text(focus).is_empty();
+            if let Some((start, opening)) = view.motion {
+                if !opening && (over || busy) {
+                    view.motion = None;
+                    view.layout()?;
+                    view.redraw();
+                } else if start.elapsed().as_millis() >= 210 {
+                    view.motion = None;
+                    view.layout()?;
+                    view.redraw();
+                    if !opening {
+                        self.fold(index)?;
+                    }
+                } else {
+                    view.layout()?;
+                    view.redraw();
+                }
+                continue;
+            }
             if view.folded {
                 if view.open.ready(now, over && !busy, 150) {
                     let overflow = view.overflow.clone();
@@ -947,11 +829,17 @@ impl Application {
                         self.views[index].open = HoverDelay::default();
                     }
                 }
-            } else if view
-                .hide
-                .ready(now, !over && !busy && view.edge != Edge::None, 500)
-            {
-                self.fold(index)?;
+            } else if view.hide.ready(
+                now,
+                !over && !busy && view.edge != Edge::None && self.snapshot.cards[index].auto_hide,
+                500,
+            ) {
+                if platform::animations_enabled() {
+                    self.views[index].motion = Some((Instant::now(), false));
+                    self.views[index].redraw();
+                } else {
+                    self.fold(index)?;
+                }
             }
         }
         Ok(())
@@ -995,6 +883,16 @@ impl Application {
     }
 
     pub fn pump_once(&mut self) -> Result<(), String> {
+        for view in &mut self.views {
+            if view
+                .drawer_started
+                .is_some_and(|start| start.elapsed().as_millis() >= 210)
+            {
+                view.drawer_started = None;
+                view.layout()?;
+                view.redraw();
+            }
+        }
         unsafe {
             let mut message = MSG::default();
             if GetMessageW(&mut message, None, 0, 0).0 == -1 {
@@ -1007,6 +905,18 @@ impl Application {
                 return Ok(());
             }
             let root = GetAncestor(message.hwnd, GA_ROOT);
+            if message.message == WM_KEYDOWN
+                && message.wParam.0 == b'Z' as usize
+                && GetKeyState(VK_CONTROL.0 as i32) < 0
+            {
+                if let Some(index) = self.views.iter().position(|view| view.hwnd == root) {
+                    let view = &self.views[index];
+                    if view.drawer.is_none() && GetFocus() != view.control(QUICK) {
+                        platform::enqueue(Event::Command(root, UNDO, 0));
+                        return self.flush_events();
+                    }
+                }
+            }
             if !IsDialogMessageW(root, &message).as_bool() {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -1042,6 +952,308 @@ impl Application {
             if members.contains(&member) && member < self.views.len() {
                 self.reveal(member)?;
             }
+        }
+        Ok(())
+    }
+}
+
+impl Application {
+    fn choose(&mut self, index: usize, labels: &[&str]) -> Result<Option<usize>, String> {
+        let entries = labels
+            .iter()
+            .enumerate()
+            .map(|(position, label)| (position + 1, (*label).to_string()))
+            .collect::<Vec<_>>();
+        self.menu_open = true;
+        let choice = Menu::overflow(&entries)
+            .map_err(|error| error.to_string())?
+            .show(self.views[index].hwnd, self.snapshot.cards[index].dark);
+        self.menu_open = false;
+        let command = choice?.command;
+        Ok(if command > 0 {
+            Some(command as usize - 1)
+        } else {
+            None
+        })
+    }
+    fn scroll_ui(
+        &mut self,
+        index: usize,
+        id: u16,
+        value: i32,
+        absolute: bool,
+    ) -> Result<(), String> {
+        if [HOURS, MINUTES].contains(&id) {
+            let view = &mut self.views[index];
+            let (hour, minute) =
+                crate::deadline::time(&platform::text(view.control(TIME))).unwrap_or((0, 0));
+            let change = if value > 0 { 1 } else { -1 };
+            let (hour, minute) = if id == HOURS {
+                ((hour as i32 + change).clamp(0, 23) as u16, minute)
+            } else {
+                (hour, (minute as i32 + change).clamp(0, 59) as u16)
+            };
+            platform::set_text(view.control(TIME), &format!("{hour:02}:{minute:02}"))?;
+            view.update_wheels()?;
+            return Ok(());
+        }
+        let view = &mut self.views[index];
+        view.popups_close();
+        if view.drawer.is_some() {
+            view.form_offset = if absolute {
+                value
+            } else {
+                view.form_offset + value
+            };
+        } else {
+            view.list_offset = if absolute {
+                value
+            } else {
+                view.list_offset + value
+            };
+        }
+        view.layout()?;
+        Ok(())
+    }
+    fn ui_command(&mut self, index: usize, id: u16, notification: u16) -> Result<(), String> {
+        if notification == EN_CHANGE as u16 {
+            if id == QUICK {
+                self.snapshot.cards[index].draft = platform::text(self.views[index].control(QUICK));
+                self.dirty_since = Some(Instant::now());
+            }
+            if id == TIME {
+                self.views[index].update_wheels()?;
+            }
+            return Ok(());
+        }
+        if id >= ROW_BASE {
+            self.recent = index;
+            let selected = ((id - ROW_BASE) / 3) as usize;
+            let action = (id - ROW_BASE) % 3;
+            if selected >= self.snapshot.cards[index].items.len() {
+                return Ok(());
+            }
+            self.views[index].selected = Some(selected);
+            if action == 0 {
+                self.open_task(index, Some(selected))?;
+            } else {
+                let entry = &mut self.snapshot.cards[index].items[selected];
+                if action == 1 {
+                    entry.done = !entry.done;
+                } else {
+                    entry.star = !entry.star;
+                }
+                self.views[index].sync(&self.snapshot.cards[index])?;
+                self.save();
+            }
+            return Ok(());
+        }
+        if (DAY_BASE..DAY_BASE + 42).contains(&id) {
+            let date = self.views[index]
+                .calendar_dates
+                .get((id - DAY_BASE) as usize)
+                .copied();
+            if let Some((year, month, day)) = date {
+                let view = &mut self.views[index];
+                if view.calendar_level > 0 {
+                    view.month = (year, month);
+                    view.calendar_level -= 1;
+                    return view.update_calendar();
+                }
+                platform::set_text(
+                    view.control(DATE),
+                    &format!("{year:04}-{month:02}-{day:02}"),
+                )?;
+                view.popups_close();
+            }
+            return Ok(());
+        }
+        self.recent = index;
+        match id {
+            MENU => self.open_settings(index, false)?,
+            NEW => self.open_settings(index, true)?,
+            ADD => {
+                let edit = self.views[index].control(QUICK);
+                platform::enqueue(Event::Submit(edit));
+            }
+            BELL => self.open_task(index, None)?,
+            SAVE => self.save_drawer(index)?,
+            CANCEL | COLLAPSE => self.close_drawer(index),
+            COMPLETED => {
+                self.snapshot.cards[index].expanded = !self.snapshot.cards[index].expanded;
+                self.views[index].sync(&self.snapshot.cards[index])?;
+                self.save();
+            }
+            REMOVE => {
+                if let Some(DrawerMode::Task(selected)) = self.views[index].drawer {
+                    let entry = self.snapshot.cards[index].items.remove(selected);
+                    self.views[index].removed.push((selected, entry));
+                    self.close_drawer(index);
+                    self.views[index].sync(&self.snapshot.cards[index])?;
+                    self.save();
+                }
+            }
+            UNDO => {
+                if let Some((position, entry)) = self.views[index].removed.pop() {
+                    let entries = &mut self.snapshot.cards[index].items;
+                    entries.insert(position.min(entries.len()), entry);
+                    self.views[index].sync(&self.snapshot.cards[index])?;
+                    self.save();
+                }
+            }
+            CLOCK => {
+                let view = &mut self.views[index];
+                view.wheel_open = !view.wheel_open;
+                view.calendar_open = false;
+                view.update_wheels()?;
+                view.layout()?;
+            }
+            DATE_BUTTON => {
+                let view = &mut self.views[index];
+                view.calendar_level = 0;
+                view.calendar_open = !view.calendar_open;
+                view.wheel_open = false;
+                if let Ok(Some((year, month, _))) =
+                    crate::deadline::date(&platform::text(view.control(DATE)))
+                {
+                    view.month = (year, month);
+                }
+                view.update_calendar()?;
+                view.layout()?;
+            }
+            MONTH_LABEL => {
+                let view = &mut self.views[index];
+                view.calendar_level = (view.calendar_level + 1).min(2);
+                view.update_calendar()?;
+            }
+            MONTH_PREV | MONTH_NEXT => {
+                let view = &mut self.views[index];
+                let step = match view.calendar_level {
+                    0 => 1,
+                    1 => 12,
+                    _ => 120,
+                };
+                let serial = view.month.0 as i32 * 12 + view.month.1 as i32 - 1
+                    + if id == MONTH_PREV { -step } else { step };
+                if (1601 * 12..10000 * 12).contains(&serial) {
+                    view.month = ((serial / 12) as u16, (serial % 12 + 1) as u16);
+                }
+                view.update_calendar()?;
+            }
+            HOURS | MINUTES => {
+                if notification == LBN_SELCHANGE as u16 {
+                    let view = &mut self.views[index];
+                    let hour = unsafe {
+                        SendMessageW(view.control(HOURS), LB_GETCURSEL, WPARAM(0), LPARAM(0))
+                    }
+                    .0
+                    .clamp(0, 23);
+                    let minute = unsafe {
+                        SendMessageW(view.control(MINUTES), LB_GETCURSEL, WPARAM(0), LPARAM(0))
+                    }
+                    .0
+                    .clamp(0, 59);
+                    platform::set_text(view.control(TIME), &format!("{hour:02}:{minute:02}"))?;
+                }
+            }
+            REMINDER => {
+                if let Some(choice) = self.choose(
+                    index,
+                    &[
+                        "不提醒",
+                        "截止时",
+                        "提前 5 分钟",
+                        "提前 15 分钟",
+                        "提前 30 分钟",
+                        "提前 1 小时",
+                    ],
+                )? {
+                    self.views[index].reminder = choice;
+                    platform::set_text(
+                        self.views[index].control(REMINDER),
+                        [
+                            "不提醒",
+                            "截止时",
+                            "提前 5 分钟",
+                            "提前 15 分钟",
+                            "提前 30 分钟",
+                            "提前 1 小时",
+                        ][choice],
+                    )?;
+                }
+            }
+            PREVIEW => {
+                let view = &mut self.views[index];
+                match crate::deadline::compose(
+                    &platform::text(view.control(DATE)),
+                    &platform::text(view.control(TIME)),
+                ) {
+                    Ok(due) => {
+                        view.error.clear();
+                        view.preview = if let Some(due) = due {
+                            let (date, time) = crate::deadline::fields(Some(due));
+                            format!("{date} {time}\n仅本地预览；不会发送系统通知")
+                        } else {
+                            "未设置截止\n仅本地预览；不会发送系统通知".into()
+                        };
+                        platform::set_text(view.control(210), &view.preview)?;
+                    }
+                    Err(error) => {
+                        view.error = error;
+                        view.redraw();
+                    }
+                }
+            }
+            ICON | DARK | TONE | PROGRESS => {
+                let labels: &[&str] = match id {
+                    ICON => &["清单", "公文包", "叶子", "灵感", "家"],
+                    DARK => &["跟随系统", "浅色", "深色"],
+                    TONE => &["海蓝", "松绿", "藤紫", "莓红"],
+                    _ => &["图标＋进度条", "仅进度条"],
+                };
+                if let Some(choice) = self.choose(index, labels)? {
+                    let view = &mut self.views[index];
+                    match id {
+                        ICON => view.staged.icon = choice as u8,
+                        DARK => {
+                            view.staged.theme = choice as u8;
+                            view.staged.dark =
+                                choice == 2 || choice == 0 && platform::system_dark();
+                        }
+                        TONE => view.staged.tone = choice as u8,
+                        _ => {
+                            view.staged.progress_mode =
+                                (choice as u8 * 2) + (view.staged.progress_mode % 2)
+                        }
+                    }
+                    view.settings_labels()?;
+                }
+            }
+            AUTO => {
+                self.views[index].staged.auto_hide = !self.views[index].staged.auto_hide;
+                self.views[index].settings_labels()?;
+            }
+            SHOW_PROGRESS => {
+                self.views[index].staged.progress_mode ^= 1;
+                self.views[index].settings_labels()?;
+            }
+            EFFECTS => {
+                self.views[index].staged.effects = !self.views[index].staged.effects;
+                self.views[index].settings_labels()?;
+            }
+            LEFT | RIGHT | TOP => {
+                self.close_drawer(index);
+                self.dock(
+                    index,
+                    match id {
+                        LEFT => Edge::Left,
+                        RIGHT => Edge::Right,
+                        _ => Edge::Top,
+                    },
+                )?;
+            }
+            LICENSES => self.licenses()?,
+            _ => {}
         }
         Ok(())
     }
