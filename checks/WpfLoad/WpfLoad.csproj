@@ -7,7 +7,8 @@
     <Nullable>enable</Nullable>
     <RollForward>LatestMajor</RollForward>
     <ApplicationManifest>../../app.manifest</ApplicationManifest>
-    <TodoOutput Condition="'$(TodoOutput)' == ''">../../bin/V61TrayDefault/Release</TodoOutput>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+    <TodoOutput Condition="'$(TodoOutput)' == ''">../../bin/V61Win11Tray/Release</TodoOutput>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Todo">
