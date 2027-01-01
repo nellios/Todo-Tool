@@ -10,23 +10,34 @@ use windows::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+pub(super) const EXPECTED_RUNTIME_FAULTS: u64 = 4;
+
 pub(super) fn run(
     app: &mut Application,
     config: &Launch,
 ) -> Result<(Vec<&'static str>, serde_json::Value), String> {
     let baseline = app.runtime_failures;
+    let reveal = reveal_failure_recovery(app)?;
+    ensure(
+        app.runtime_failures == baseline + 2,
+        "展开回归仅两次预期事件边界错误",
+    )?;
     let ime = lost_ime_keyup(app)?;
     let hidden = hidden_cards(app)?;
     let overflow = overflow_menus(app)?;
     let recent = recent_tray_settings(app)?;
     ensure(
-        app.runtime_failures == baseline,
+        app.runtime_failures == baseline + 2,
         "交互回归没有意外 API 错误",
     )?;
     let recovery = save_cursor_window_recovery(app, config)?;
-    ensure(app.runtime_failures == baseline + 2, "仅两次预期运行期故障")?;
+    ensure(
+        app.runtime_failures == baseline + EXPECTED_RUNTIME_FAULTS,
+        "展开两次与保存恢复两次预期运行期故障",
+    )?;
     Ok((
         vec![
+            "reveal_failure_state_and_retry",
             "ime_focus_lost_keyup",
             "hidden_cards_stay_hidden",
             "overflow_native_6_7_8_all_selections",
@@ -36,8 +47,175 @@ pub(super) fn run(
         serde_json::json!({
             "ime": ime, "hidden": hidden, "overflow": overflow,
             "recent": recent, "recovery": recovery,
+            "reveal_recovery": reveal,
         }),
     ))
+}
+
+fn rectangle(rect: RECT) -> [i32; 4] {
+    [rect.left, rect.top, rect.right, rect.bottom]
+}
+
+fn reveal_state(app: &Application, index: usize) -> serde_json::Value {
+    let view = &app.views[index];
+    let style = unsafe { GetWindowLongPtrW(view.hwnd, GWL_STYLE) };
+    serde_json::json!({
+        "index": index, "hwnd": view.hwnd.0 as usize,
+        "folded": view.folded, "hidden": view.hidden, "overflow": view.overflow,
+        "expanded_rect": rectangle(view.expanded_rect),
+        "rect": rectangle(platform::rect(view.hwnd)), "style": style,
+        "visible": unsafe { IsWindowVisible(view.hwnd) }.as_bool(),
+        "resizable": style & WS_THICKFRAME.0 as isize != 0,
+        "main_controls_visible": (100..=117).filter(|id| ![105, 106, 107].contains(id))
+            .all(|id| unsafe { IsWindowVisible(view.control(id)) }.as_bool()),
+        "children": (100..=117).map(|id| {
+            let child = view.control(id);
+            serde_json::json!({
+                "id": id, "hwnd": child.0 as usize,
+                "visible": unsafe { IsWindowVisible(child) }.as_bool(),
+                "visible_style": unsafe { GetWindowLongPtrW(child, GWL_STYLE) }
+                    & WS_VISIBLE.0 as isize != 0,
+            })
+        }).collect::<Vec<_>>(),
+    })
+}
+
+fn reveal_failure_recovery(app: &mut Application) -> Result<serde_json::Value, String> {
+    let expected_error =
+        windows::core::Error::from_hresult(windows::core::HRESULT(0x80004005_u32 as i32))
+            .to_string();
+    let mut recalls = Vec::new();
+    let mut fold_failure = None;
+    for mode in ["overflow_click", "overflow_selection", "hidden_show_all"] {
+        app.flush_events()?;
+        let index = if mode == "hidden_show_all" {
+            app.reveal(0)?;
+            app.fold(0)?;
+            app.hide_card(0);
+            0
+        } else {
+            app.views
+                .iter()
+                .position(|view| view.folded && !view.hidden && !view.overflow.is_empty())
+                .ok_or("缺少真实溢出入口，不能执行展开恢复回归")?
+        };
+        let hwnd = app.views[index].hwnd;
+        let members = app.views[index].overflow.clone();
+        let menu = if mode == "overflow_selection" {
+            let entries = members
+                .iter()
+                .map(|&member| (1000 + member, app.snapshot.cards[member].name.clone()))
+                .collect::<Vec<_>>();
+            Some(Menu::overflow(&entries).map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        let choice = if let Some(menu) = &menu {
+            let outcome = menu.smoke_select(hwnd, false, 0)?;
+            ensure(
+                members.first() == Some(&index) && outcome.command == (1000 + index) as u32,
+                "真实溢出菜单选择其入口卡",
+            )?;
+            outcome.command
+        } else {
+            0
+        };
+        app.flush_events()?;
+        let before = reveal_state(app, index);
+        let expanded = app.views[index].expanded_rect;
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96);
+        ensure(
+            app.views[index].folded
+                && app.views[index].hidden == (mode == "hidden_show_all")
+                && expanded.right - expanded.left >= crate::docking::pixels(354, dpi)
+                && expanded.bottom - expanded.top >= crate::docking::pixels(464, dpi)
+                && before["rect"] != before["expanded_rect"]
+                && before["main_controls_visible"] == false,
+            "故障前确实为真实收起窗口",
+        )?;
+        let failures = app.runtime_failures;
+        let storage_error = app.error.clone();
+        inject_fault(Fault::WindowPosition);
+        let error = if mode == "overflow_selection" {
+            app.select_overflow(&members, choice)
+                .err()
+                .ok_or("溢出召回未触发预期定位错误")?
+        } else {
+            if mode == "hidden_show_all" {
+                platform::enqueue(Event::ShowAll);
+            } else {
+                unsafe {
+                    SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+                }
+            }
+            app.flush_events()?;
+            app.ui_error.clone().ok_or("事件边界未保留定位错误")?
+        };
+        app.flush_events()?;
+        let after_failure = reveal_state(app, index);
+        ensure(
+            error == expected_error
+                && app.error == storage_error
+                && !app.exiting
+                && app.runtime_failures == failures + u64::from(mode != "overflow_selection")
+                && after_failure == before,
+            &format!("展开失败保留状态、样式、控件和原错：{mode} {error}"),
+        )?;
+        app.fold(index)?;
+        ensure(
+            reveal_state(app, index) == before,
+            "展开失败后重复 fold 不把胶囊矩形写入 expanded_rect",
+        )?;
+        if let Some(menu) = &menu {
+            let outcome = menu.smoke_select(hwnd, false, 0)?;
+            ensure(outcome.command == choice, "重试原生溢出菜单仍返回同一卡")?;
+            app.select_overflow(&members, outcome.command)?;
+        } else if mode == "hidden_show_all" {
+            platform::enqueue(Event::ShowAll);
+        } else {
+            unsafe {
+                SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+            }
+        }
+        app.flush_events()?;
+        let after_retry = reveal_state(app, index);
+        ensure(
+            !app.views[index].folded
+                && !app.views[index].hidden
+                && app.views[index].overflow.is_empty()
+                && after_retry["expanded_rect"] == before["expanded_rect"]
+                && after_retry["rect"] == before["expanded_rect"]
+                && after_retry["main_controls_visible"] == true
+                && after_retry["resizable"] == true
+                && after_retry["visible"] == true
+                && app.runtime_failures == failures + u64::from(mode != "overflow_selection"),
+            "再次正常召回恢复原展开矩形、窗口样式和子控件",
+        )?;
+        if mode == "overflow_click" {
+            inject_fault(Fault::WindowPosition);
+            let error = app.fold(index).err().ok_or("折叠未触发定位错误")?;
+            let after_fold_failure = reveal_state(app, index);
+            ensure(
+                error == expected_error && after_fold_failure == after_retry,
+                "相邻 fold 失败同样保留原展开状态和样式",
+            )?;
+            fold_failure = Some(serde_json::json!({
+                "error": error, "before": after_retry, "after_failure": after_fold_failure,
+            }));
+            app.fold(index)?;
+            ensure(
+                app.views[index].folded
+                    && serde_json::json!(rectangle(app.views[index].expanded_rect))
+                        == before["expanded_rect"],
+                "折叠重试仍保留正常展开矩形",
+            )?;
+        }
+        recalls.push(serde_json::json!({
+            "mode": mode, "command": choice, "error": error,
+            "before": before, "after_failure": after_failure, "after_retry": after_retry,
+        }));
+    }
+    Ok(serde_json::json!({"recalls": recalls, "fold_failure": fold_failure}))
 }
 
 fn lost_ime_keyup(app: &mut Application) -> Result<serde_json::Value, String> {
@@ -101,8 +279,8 @@ fn visibility(app: &Application) -> Vec<serde_json::Value> {
 fn hidden_cards(app: &mut Application) -> Result<serde_json::Value, String> {
     app.dock(0, Edge::Left)?;
     app.dock(1, Edge::Left)?;
-    app.fold(0);
-    app.fold(1);
+    app.fold(0)?;
+    app.fold(1)?;
     app.command(2, false)?;
     app.reveal(0)?;
     ensure(
@@ -116,7 +294,7 @@ fn hidden_cards(app: &mut Application) -> Result<serde_json::Value, String> {
         )?;
     }
     let after_recall = visibility(app);
-    app.fold(0);
+    app.fold(0)?;
     ensure(
         app.views
             .iter()

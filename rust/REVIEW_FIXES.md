@@ -31,3 +31,13 @@
 最终 `./checks/Verify.ps1` 退出 0，run-id `722c5c108c024444a3dee0283eacf87e`；fmt/check/严格 clippy/8 项测试/当前 Release、EXE-only 跨进程恢复、真实锁保存失败与两次局部 API 故障恢复、21 次溢出菜单选择、lost-IME-keyup、主动隐藏回归均通过。报告补充实际状态、菜单 label/type/id、窗口和成功帧，而非仅记录名称；保存名称在保存断言之后采集。原 Unicode 存储单元测试也改用 GUID 临时目录。
 
 render/menu 两个负向进程均按预期退出 2、错误证据匹配。临时硬链接与根 junction 均拒绝且目标字节不变；**文件符号链接因缺少权限跳过，未宣称通过**。最终 EXE 为 565,248 字节，SHA256 `EF5FB8E565804BE98B9098AB7E322A7BA6002450398F5A58A4B26EBC76DE977A`，绝对路径、各命令耗时、源码清单和未验收项见 HANDOFF.md。本轮仅就七项修复提供可复审证据，不表示全部 P1 或完整原型移植已验收。
+
+## ab97f82 复审新增 P2：展开失败丢失重试状态
+
+复审确认原七条全部解决、原断言未削弱、17 输入哈希匹配。新增意见核实成立：reveal 过早清除 hidden/folded/overflow，place 失败后 HWND 仍是胶囊，重试跳过恢复；后续重复 fold 还可能将胶囊矩形存入 expanded_rect。
+
+本次最小修正：View::place_frame 保存原窗口样式/矩形，检查样式修改和定位，失败时回滚样式与几何并返回原错；reveal 在定位成功后才提交状态和显示子控件。相邻 fold 也在框架操作成功后提交折叠状态，已 folded/hidden 时不再重写展开矩形。原群组布局不重构，不增加故障入口或依赖。回滚自身为 best-effort，清理错误不会覆盖主错误。
+
+regression::reveal_failure_recovery 使用 GUID 临时库和真实 HWND，覆盖溢出入口正常 Click Event、实际原生溢出菜单→select_overflow、主动隐藏且收起→ShowAll Event 三条路径。逐项断言失败前后 folded/hidden/overflow/expanded_rect、实际矩形/样式和 18 子控件状态完全相等、重复 fold 不污染矩形，再次召回恢复正常 443×580 和主控件可见；另测相邻 fold 故障与重试。write.json 的 regressions.reveal_recovery 保留完整状态证据，仍非实体鼠标验证。
+
+两个新增 Event 故障与原光标/DPI 两个故障使事件错误计数恰为 4；原断言保留，另外两个直接 Err 分别检查原错与完整状态。本轮完整 `./checks/Verify.ps1` 退出 0，run-id `10e81cb4bbe4469b90937604add12bc2`，fmt/check/严格 clippy/8 项测试/Release 及全 smoke 通过。当前 EXE 600,576 字节、SHA256 `735B5D3506C6639CF87C1865AD5D5812800D0795A33BFDABCF41DD0D0540B354`；17 输入哈希、源码/产物关联、实际耗时见 HANDOFF.md 的本轮首节，前节 565,248 字节为历史。实体 P1、符号链接 skip 和 WeType 观察均保留。

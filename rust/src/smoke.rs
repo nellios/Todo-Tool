@@ -300,8 +300,8 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         for edge in [Edge::Left, Edge::Right, Edge::Top] {
             app.dock(0, edge)?;
             app.dock(1, edge)?;
-            app.fold(0);
-            app.fold(1);
+            app.fold(0)?;
+            app.fold(1)?;
             let first = platform::rect(app.views[0].hwnd);
             let second = platform::rect(app.views[1].hwnd);
             ensure(
@@ -321,7 +321,7 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         }
         for index in 0..app.views.len() {
             app.dock(index, Edge::Left)?;
-            app.fold(index);
+            app.fold(index)?;
         }
         let visible = app
             .views
@@ -406,7 +406,12 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
     checks.extend(["menu_labels_order_fake_dispatch", "fake_only_services"]);
     app.flush_events()?;
     ensure(
-        app.runtime_failures == if phase == "write" { 2 } else { 0 },
+        app.runtime_failures
+            == if phase == "write" {
+                regression::EXPECTED_RUNTIME_FAULTS
+            } else {
+                0
+            },
         "不存在未预期的运行期错误",
     )?;
     ensure(app.error.is_none(), "正常 smoke 不残留保存失败")?;

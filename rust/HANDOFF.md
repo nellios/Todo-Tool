@@ -4,7 +4,55 @@
 
 **本轮交付是可运行的 Windows 原生原型及自动化验证单元；P1-A–F 仍有未验收项，不能开始宣称完整替代 C#，不能发布。** 本地提交后等待主聊天安排只读独立审查；不 push、merge 或自动清理 worktree。
 
-## 本轮审查修复与最终证据
+## P2 展开失败后的状态恢复
+
+本轮从干净的 `ab97f821f1353da6ce886cd3498e085e553eade6` 继续。只读复审已确认原七条解决、原断言未削弱及原 17 输入哈希匹配；本次仅处理新增的展开错误恢复 P2，没有扩展原型功能或新增入口/依赖。
+
+根因成立：reveal 原先在定位成功前清除 hidden/folded/overflow，失败后胶囊 HWND 与展开状态脱节，后续召回跳过恢复，重复 fold 还能污染 expanded_rect。现在通过 View::place_frame 保存原矩形/样式，检查样式设置与 platform::place；失败则按原样式和矩形刷新框架，始终返回最初定位错误。folded/overflow/hidden 和子控件可见性只在定位成功后提交。相邻 fold 使用同一检查步骤，原生框架操作成功后才保存展开矩形/提交折叠；已经 folded 或主动 hidden 时直接返回，避免重复截取胶囊矩形。fold 的 Result 通过既有事件边界处理，未重构群组布局。回归确认单次 place 故障下回滚成功；底层回滚自身仍为 best-effort，不以清理错误覆盖原错。
+
+### 本轮真实 HWND 回归
+
+既有 GUID 隔离 write 进程执行 `regression::reveal_failure_recovery`，只使用已有局部 WindowPosition 注入：
+
+- `overflow_click`：含 17 个成员的真实溢出入口卡（索引 12），WM_LBUTTONUP → 正常 Click Event；place 失败后完整状态与之前相等，重复 fold 无变化，再次相同消息成功展开。
+- `overflow_selection`：实际原生 TrackPopupMenu 选择该入口卡，再调用正常 select_overflow；故障返回原 E_FAIL，overflow 成员/展开矩形及 HWND 状态保留；再次原生菜单选择同 ID，召回成功。
+- `hidden_show_all`：首卡收起后主动隐藏，ShowAll Event 的首卡恢复故障；hidden=true/folded=true 与全部原状态保留，重复 fold 无变化；再次 ShowAll 成功。
+- 相邻 fold：已成功展开卡注入框架定位故障，原展开状态/矩形/样式/控件均不变；再次 fold 成功且仍保留正常展开矩形。
+
+每条召回记录 before/after_failure/after_retry 的 folded、hidden、overflow、expanded_rect、实际 GetWindowRect、完整窗口样式和 18 个子控件的真实可见性/WS_VISIBLE。三个失败快照与原快照逐字段相等；三次重试均恢复 **443×580 像素**、可调整边框与主控件可见，故障前胶囊为 38×66。非模型状态模拟，也不是实体鼠标验证。
+
+write.json 的 `regressions.reveal_recovery` 保存上述证据。两次新 Event 故障分别增加计数；溢出选择和 fold 的直接 Err 单独核对。原保存故障回归的光标/DPI 两次故障及全部断言保留，因此预期事件边界错误恰从 2 增为 **4**，没有放宽成范围或忽略错误。
+
+### 本轮最终命令与 EXE
+
+在 rust/ 执行 `./checks/Verify.ps1`，退出 **0**；run-id `10e81cb4bbe4469b90937604add12bc2`。这是本轮代码修正后的一次完整运行，未以历史成功替代。沙箱内最初在第 14 行启动 Git 时被命名管道权限拒绝，正式审批后沙箱外重跑成功；另一次只读 diff 宿主创建失败也经审批重试，没有修改脚本断言来绕过。
+
+| 实际命令/阶段 | 退出码 | 秒 |
+| --- | --- | --- |
+| cargo fmt --all -- --check | 0 | 0.83 |
+| cargo check --locked | 0 | 4.01 |
+| cargo clippy --locked --all-targets -- -D warnings | 0 | 3.82 |
+| cargo test --locked | 0 | 11.02（8 项通过，测试体 2.62） |
+| cargo build --release --target x86_64-pc-windows-msvc --locked | 0 | 18.73（当前源码编译链接，依赖复用） |
+| EXE-only --smoke GUID write / read | 各 0 | 26.56 / 2.28 |
+| render-failure / menu-failure | 各 2（预期） | 2.02 / 2.14 |
+| 临时硬链接 / 根 junction 拒绝且目标不变 | 各 2（预期） | 0.13 / 0.07 |
+
+已计时阶段合计 **71.59 秒**，不含审批/调度及未单独计时的检查。write PID 59488、read PID 56132，两个进程序列化快照完全相同；write 21 组检查，成功 D2D 帧 61/28，read 2/2；浅深菜单各 7 次绘制。既有 21 次溢出逐项选择、IME/隐藏/托盘 recent/存储恢复和所有负向检查继续通过。重复实例/非法参数/复用根各退出 2，dumpbin 退出 0；自有原型进程数最终为 0。
+
+当前构建输出 `C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-3-27b86faa/rust/target/x86_64-pc-windows-msvc/release/TodoRust.exe`；实际验证的 EXE-only 副本 `C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-3-27b86faa/rust/artifacts/checks/10e81cb4bbe4469b90937604add12bc2/app/TodoRust.exe`。两者均为 **600,576 字节**，SHA256 `735B5D3506C6639CF87C1865AD5D5812800D0795A33BFDABCF41DD0D0540B354`，哈希已交叉核对；二进制不入 Git。
+
+本轮 verification.json 记录 build_head=ab97f82（修复前基线）及全部 **17 个构建/验证输入**的 SHA256；构建前后及最终报告核对均匹配。三个变动源码的实际 SHA256 为：
+
+- src/app.rs：`78F7C2A6CF0CC132A613F118734C9B5B22E667DA8AFE27D1D9BB281F3F250E08`。
+- src/regression.rs：`C280F887961F3A0106A6F3D35859C8EF4BBF7AD567EAC93FA268BFA67A6FAA41`。
+- src/smoke.rs：`F24E98F4B0CD1FFCC185DA3CFC4CB2698CF239857B1944673DF54DED88246C0C`。
+
+报告、commands.json、write/read.json 和日志位于上述 run-id 目录；本地提交以这些源码和当前文档为内容，最终提交关联另记忽略的 delivery-source.json。源码清单哈希是构建时工作树字节，Git 文本换行归一化可能不同。
+
+**仍未验收：**实体 IME、像素/透明 EDIT、UIA、物理多屏/DPI/托盘点击、干净 VM；文件符号链接仍因权限不足明确 skip，未改系统权限。`system_modules_only=false` 和 WeType 外部注入观察继续保留。P1-A–F 整体仍为部分，隔离并发边界不变。仅 rust/ 本地修复、文档和提交，不修改 C#/旧 EXE/真实数据库/系统/通知/启动项，不推送、合并、发布或清理工作树；主聊天仅需针对这一 P2 最终只读核对。下节 ab97f82 的产物与数字作为历史记录保留，以本节为当前交付。
+
+## ab97f82 七项修复验证（历史）
 
 新工作树 `C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-3-27b86faa` 起始 HEAD 为上述 b624926，且干净。旧目录 `C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-2-0493f9d1` 仅读；复制了其 10 个已跟踪 rust/ 修改文件和 `git ls-files --others --exclude-standard` 列出的三份本任务文件：REVIEW_FIXES.md、src/isolation.rs、src/regression.rs。没有复制构建产物、忽略文件、数据库或 .git。13 个文件复制前后 SHA256 一致，最终再次核对旧文件哈希全部未变、旧 HEAD 仍为 b624926，旧未提交状态保留。转移清单在忽略的 `artifacts/transfer/manifest.json`，SHA256 `E476703209534D1D023D1DB77BB3B29B86A072E3AB400113FF83C3FA0EE003D2`。
 

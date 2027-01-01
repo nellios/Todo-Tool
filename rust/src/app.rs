@@ -59,10 +59,10 @@ pub struct View {
     edge: Edge,
     pub folded: bool,
     pub hidden: bool,
-    expanded_rect: RECT,
+    pub(crate) expanded_rect: RECT,
     hide: HoverDelay,
     open: HoverDelay,
-    overflow: Vec<usize>,
+    pub(crate) overflow: Vec<usize>,
 }
 
 impl View {
@@ -238,6 +238,49 @@ impl View {
             }
         }
         self.visibility();
+        Ok(())
+    }
+
+    fn place_frame(&self, expanded: bool, rect: RECT) -> Result<(), String> {
+        unsafe {
+            let mut previous_rect = RECT::default();
+            GetWindowRect(self.hwnd, &mut previous_rect).map_err(|error| error.to_string())?;
+            let previous_style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+            let style = if expanded {
+                previous_style | WS_THICKFRAME.0 as isize
+            } else {
+                previous_style & !(WS_THICKFRAME.0 as isize)
+            };
+            SetLastError(ERROR_SUCCESS);
+            if SetWindowLongPtrW(self.hwnd, GWL_STYLE, style) == 0
+                && GetLastError() != ERROR_SUCCESS
+            {
+                return Err(windows::core::Error::from_win32().to_string());
+            }
+            let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED;
+            if let Err(error) = platform::place(
+                self.hwnd,
+                None,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                flags,
+            ) {
+                let original_error = error.to_string();
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, previous_style);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    previous_rect.left,
+                    previous_rect.top,
+                    previous_rect.right - previous_rect.left,
+                    previous_rect.bottom - previous_rect.top,
+                    flags,
+                );
+                return Err(original_error);
+            }
+        }
         Ok(())
     }
 
@@ -740,28 +783,14 @@ impl Application {
 
     pub fn reveal(&mut self, index: usize) -> Result<(), String> {
         let view = &mut self.views[index];
-        view.hidden = false;
         if view.folded {
+            view.place_frame(true, view.expanded_rect)?;
             view.folded = false;
             view.overflow.clear();
-            let rect = view.expanded_rect;
-            unsafe {
-                let style = GetWindowLongPtrW(view.hwnd, GWL_STYLE) as u32 | WS_THICKFRAME.0;
-                SetWindowLongPtrW(view.hwnd, GWL_STYLE, style as isize);
-                platform::place(
-                    view.hwnd,
-                    None,
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
-                )
-                .map_err(|error| error.to_string())?;
-            }
             view.visibility();
             view.redraw();
         }
+        view.hidden = false;
         unsafe {
             let _ = ShowWindow(view.hwnd, SW_SHOWNOACTIVATE);
         }
@@ -771,28 +800,18 @@ impl Application {
         Ok(())
     }
 
-    pub fn fold(&mut self, index: usize) {
-        if self.views[index].hidden {
-            return;
+    pub fn fold(&mut self, index: usize) -> Result<(), String> {
+        let view = &mut self.views[index];
+        if view.hidden || view.folded {
+            return Ok(());
         }
-        self.views[index].expanded_rect = platform::rect(self.views[index].hwnd);
-        self.views[index].folded = true;
-        self.views[index].visibility();
-        unsafe {
-            let hwnd = self.views[index].hwnd;
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & !WS_THICKFRAME.0;
-            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
-            );
-        }
+        let rect = platform::rect(view.hwnd);
+        view.place_frame(false, rect)?;
+        view.expanded_rect = rect;
+        view.folded = true;
+        view.visibility();
         self.arrange_tabs();
+        Ok(())
     }
 
     fn arrange_tabs(&mut self) {
@@ -932,7 +951,7 @@ impl Application {
                 .hide
                 .ready(now, !over && !busy && view.edge != Edge::None, 500)
             {
-                self.fold(index);
+                self.fold(index)?;
             }
         }
         Ok(())
