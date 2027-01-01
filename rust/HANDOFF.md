@@ -1,8 +1,57 @@
 # Rust 原型交接
 
-2027-01-01，分支 `kettu/todo-rust-2`，实现起点 `bdae780bbd726b1439cfc63e5c7a36e8748e6cbb`。用户已经批准原生路线，批准记录见 DECISIONS.md。
+2027-01-01，当前分支 `kettu/todo-rust-3`，从 `b62492632f67e824dbe83c3bbf0251a0b1246be8` 接续审查修复；最初原型实现起点为 `bdae780bbd726b1439cfc63e5c7a36e8748e6cbb`。用户已经批准原生路线，批准记录见 DECISIONS.md。
 
 **本轮交付是可运行的 Windows 原生原型及自动化验证单元；P1-A–F 仍有未验收项，不能开始宣称完整替代 C#，不能发布。** 本地提交后等待主聊天安排只读独立审查；不 push、merge 或自动清理 worktree。
+
+## 本轮审查修复与最终证据
+
+新工作树 `C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-3-27b86faa` 起始 HEAD 为上述 b624926，且干净。旧目录 `C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-2-0493f9d1` 仅读；复制了其 10 个已跟踪 rust/ 修改文件和 `git ls-files --others --exclude-standard` 列出的三份本任务文件：REVIEW_FIXES.md、src/isolation.rs、src/regression.rs。没有复制构建产物、忽略文件、数据库或 .git。13 个文件复制前后 SHA256 一致，最终再次核对旧文件哈希全部未变、旧 HEAD 仍为 b624926，旧未提交状态保留。转移清单在忽略的 `artifacts/transfer/manifest.json`，SHA256 `E476703209534D1D023D1DB77BB3B29B86A072E3AB400113FF83C3FA0EE003D2`。
+
+七项修复的根因和隔离边界见 REVIEW_FIXES.md。接续后的首次 GUI smoke 真实失败：recent 已正确保留为第二卡，但未出现设置抽屉。原因是回归驱动硬编码菜单位置 3，实际选中“新建卡片”，设置位于位置 4。现在从真实 COMMANDS 按命令 ID 4 查找位置，仍经原生弹出菜单选择；保留第二/第三卡、首卡不变断言，并增加原生焦点和卡片数量不变断言，没有改成 fake action。
+
+本次还将证据从检查名称扩充为实际数据：write.json 的 regressions 记录原生菜单 label/type/id、返回 ID、生命周期、召回 HWND、显隐状态、最近卡名称和保存故障状态；render_states 记录主题、alpha、材质开关、成功帧与错误计数；write/read 都记录合成快照。名称证据在保存断言之后采集。已有 Unicode/锁/损坏单元测试由 PID 临时目录改为 GUID 临时目录。
+
+### 最终命令与结果
+
+在本目录执行 `./checks/Verify.ps1`，最终退出 **0**，run-id `722c5c108c024444a3dee0283eacf87e`。这是最后一次代码修改后的完整验证。此前 smoke-only `ad7e043cfb4944e4b637d359e5dbef61` 和完整验证 `d0a4498823da4221bc2ba81b720cc079` 也通过，但产物被此次源码更新取代，不作为最终交付。
+
+| 实际命令/阶段 | 退出码 | 秒 | 证据 |
+| --- | --- | --- | --- |
+| cargo fmt --all -- --check | 0 | 0.48 | 格式通过 |
+| cargo check --locked | 0 | 1.31 | 通过 |
+| cargo clippy --locked --all-targets -- -D warnings | 0 | 2.42 | 无警告 |
+| cargo test --locked | 0 | 6.39 | 8 项通过，测试体 2.59 秒 |
+| cargo build --release --target x86_64-pc-windows-msvc --locked | 0 | 18.51 | 当前源码重新编译并链接；依赖复用 |
+| EXE-only --smoke GUID write | 0 | 24.28 | PID 56068，20 组程序检查 |
+| 同一 EXE --smoke GUID read | 0 | 2.21 | PID 56040，跨进程恢复 |
+| --smoke GUID render-failure | 2（预期） | 1.90 | stderr 包含 injected render failure |
+| --smoke GUID menu-failure | 2（预期） | 1.97 | stderr 包含菜单生命周期未完成 |
+| 临时硬链接 / 根 junction read | 各 2（预期） | 0.14 / 0.06 | 拒绝且目标 SHA256 不变 |
+| 大写 GUID 第二实例 / 非法 GUID / 复用 write 根 | 各 2（预期） | 未单独计时 | fail closed |
+| dumpbin /dependents 最终复制 EXE | 0 | 未单独计时 | 17 项系统直接导入 |
+
+表中已计时阶段合计约 **59.67 秒**，不含调度、审批、未计时步骤或前序编译；新工作树首次 Release 还从源码编译依赖，cargo 报告约 1 分 20 秒，未借用旧 target。宿主曾出现 CreateProcessAsUserW 拒绝和 Git 命名管道访问拒绝；沙箱内 Verify 在第 14 行启动 Git 前失败，经正式审批后在沙箱外执行成功，未修改工具链、系统配置或输入法。
+
+8 项测试包含既有领域/布局/非法入口/Unicode 与锁测试，以及隔离实际 SQLite HANDLE 重开/硬链接拒绝、目标字节不变、DB 和根目录 rename 被句柄阻止、错误 HANDLE 拒绝。GUI 故障回归先真实 SQLite 排他锁导致 SQLite 5，quit 拒绝；随后光标和 DPI 窗口位置各注入一次错误，实际 HWND 存活且可见、草稿和存储错误保留；解锁保存成功，后续独立 read 进程恢复“保存失败恢复草稿𠮷”。write/read 序列化快照另行核对完全相同。
+
+6/7/8 项溢出菜单共 **21 次**逐项 TrackPopupMenu 选择全部通过，每次核对全部原生 label/type/id 和召回窗口。第二/第三卡的实际焦点、Shell 回调协议消息、原生菜单选择后分别保存“最近卡片 2/3”，首卡仍为“隔离卡片”，30 张卡数量不变。lost-IME-keyup 的实际 SetFocus 序列、重复键拦截与新 Enter 提交通过；主动隐藏后单卡召回和再次布局时其余 29 个 HWND 继续隐藏。以上输入由程序消息驱动，不是实体键盘或真实托盘点击。
+
+写入报告最终两卡 D2D 成功帧为 **57/27**，恢复进程 **2/2**。浅深菜单各 entered/initialized/exited=1、draws=7、cancelled_by_timer=1；七次主题/alpha/材质命令逐次断言状态变化和成功帧增量。write 运行期错误计数恰为两次预期注入、paint_failures=0；read 无运行期错误。负向进程均退出 2 且错误文本匹配，没有把主进程失败改成预期通过。
+
+**文件符号链接未执行：New-Item 返回“此操作需要管理员权限”，verification.json 明确记为 skipped_no_symlink_privilege。** 没有更改开发者模式或权限来制造通过。硬链接与根 junction 的独立临时目标 SHA256 前后均为 `FCE5C08D167519516B64DA08A10B47124BDDCBDE4290A34AC5EE0BC8A1412F5C`。DatabaseGuard 不是对恶意同身份并发进程的绝对沙箱，journal/sidecar 竞争等边界继续适用。
+
+### 当前可复审 EXE 与源码关系
+
+- 构建输出：`C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-3-27b86faa/rust/target/x86_64-pc-windows-msvc/release/TodoRust.exe`。
+- 最终 EXE-only 验证副本：`C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-3-27b86faa/rust/artifacts/checks/722c5c108c024444a3dee0283eacf87e/app/TodoRust.exe`。
+- 大小 **565,248 字节**；SHA256 `EF5FB8E565804BE98B9098AB7E322A7BA6002450398F5A58A4B26EBC76DE977A`。新构建与副本需保持同哈希；二进制不入 Git。
+- 报告目录 `artifacts/checks/722c5c108c024444a3dee0283eacf87e/` 含 commands.json、全部日志、write/read.json、verification.json。后者记录构建时基线 HEAD b624926 和 17 个实际构建/验证输入的 SHA256，构建前后输入清单一致；本地提交包含这些源码及当前交接文档，提交后仍以清单核对源码字节，不把基线 HEAD 冒充修复提交。
+- Cargo.lock、依赖版本与静态 CRT 配置未改，只启用现有 windows crate 的文件系统绑定。系统直接导入检查通过；`system_modules_only=false` 继续保留 WeType 的 wetype_tip_core.dll、CrashRpt1500.dll 注入观察。没有禁用输入法，也不把注入模块误称应用动态运行时依赖。
+
+所有本会话原型进程已正常退出。修改仅位于 rust/；C#、旧 EXE、真实用户 DB 和系统设置未动。当前阶段只形成一个本地逻辑提交并登记交付，保留双方工作树，待主聊天针对性只读复审；不 push/merge/rebase/reset/发布。此前审查为同模型独立会话，其他模型服务失败，不称为跨模型通过。
+
+P1-A–F 总体仍为**部分**。真实 IME、像素与透明 EDIT、UIA/Narrator、实体多屏/DPI/托盘点击、干净 Win11 VM 未验收；文件符号链接也保留上述 skip。日期时间、完整仅桌面层级、真实通知/启动项仍不在本修复范围。下文原始原型验证数字和 EXE 是 b624926 基线的历史记录，应以本节的最终源码清单、产物和状态为准。
 
 ## 实际实现
 
@@ -12,7 +61,7 @@ Win32 回调只向线程本地队列投递拥有的数据，主循环独占 Appl
 
 Rust 自身 schema v1（rust_state 表、snapshot JSON）与 C# 独立，不含兼容导入。提醒只实现可控 synthetic seconds/fake 队列的领域验证，尚无本地日期时间 UI、真实提醒调度/通知或登录启动适配器。卡片设置目前仅改名称，主题/alpha 等是原型试验按钮。
 
-## 实际验证结果
+## 基线验证结果（历史）
 
 最终执行 `./checks/Verify.ps1`，退出 0；run-id `7fd2b16d887e48928ce9021e9801eafa`。以下为同一次最终验证的实际命令与宿主记录，秒数四舍五入；Release 的 0.23 秒是增量复用，前次完整 Release 编译链接为 49.50 秒，不能称为全量重编耗时。
 
@@ -36,7 +85,7 @@ Rust 自身 schema v1（rust_state 表、snapshot JSON）与 C# 独立，不含�
 
 写入 PID 32892，恢复 PID 41352，均退出 0。写入报告含 15 组程序检查；实际两卡为 120 DPI，D2D EndDraw 成功帧数 29/22，DWM 材质 API 返回成功；浅/深菜单分别触发 7 次实际 draw 回调并由本线程定时 EndMenu 关闭。30 张真实 HWND 验证了溢出隐藏及按命令召回，另有两卡三边真实 SetWindowPos 几何检查。650 ms 实际消息循环确认有草稿焦点时不会收起。最后查询原型进程数为 0。以上不等于实体鼠标、真实 IME 或像素验收。
 
-## EXE 与系统依赖
+## 基线 EXE 与系统依赖（历史）
 
 - 构建 EXE：`C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-2-0493f9d1/rust/target/x86_64-pc-windows-msvc/release/TodoRust.exe`。
 - EXE-only 验证副本：`C:/Users/nell/Desktop/Code/Todo-Tool-worktrees/kettu-todo-rust-2-0493f9d1/rust/artifacts/checks/7fd2b16d887e48928ce9021e9801eafa/app/TodoRust.exe`。该目录起动前只有 EXE，工作目录为空。

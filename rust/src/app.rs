@@ -58,6 +58,7 @@ pub struct View {
     pub effects: bool,
     edge: Edge,
     pub folded: bool,
+    pub hidden: bool,
     expanded_rect: RECT,
     hide: HoverDelay,
     open: HoverDelay,
@@ -77,6 +78,7 @@ impl View {
             effects: true,
             edge: Edge::None,
             folded: false,
+            hidden: false,
             expanded_rect: RECT::default(),
             hide: HoverDelay::default(),
             open: HoverDelay::default(),
@@ -254,7 +256,7 @@ impl View {
         }
     }
 
-    fn sync(&self, card: &Card) -> Result<(), String> {
+    pub(crate) fn sync(&self, card: &Card) -> Result<(), String> {
         platform::set_text(self.control(QUICK), &card.draft)?;
         unsafe {
             SendMessageW(self.control(LIST), LB_RESETCONTENT, WPARAM(0), LPARAM(0));
@@ -307,6 +309,9 @@ pub struct Application {
     store: Store,
     tray: Option<Tray>,
     pub error: Option<String>,
+    pub ui_error: Option<String>,
+    pub runtime_failures: u64,
+    pub paint_failures: u64,
     dirty_since: Option<Instant>,
     started: Instant,
     pub exiting: bool,
@@ -327,6 +332,9 @@ impl Application {
             store,
             tray: None,
             error: None,
+            ui_error: None,
+            runtime_failures: 0,
+            paint_failures: 0,
             dirty_since: None,
             started: Instant::now(),
             exiting: false,
@@ -388,7 +396,11 @@ impl Application {
                 return Ok(());
             }
             for event in events {
-                self.handle(event)?;
+                if let Err(error) = self.handle(event) {
+                    self.menu_open = false;
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                    self.record_runtime_error(error);
+                }
             }
         }
     }
@@ -414,7 +426,9 @@ impl Application {
             | Event::Click(hwnd)
             | Event::Bounds(hwnd)
             | Event::Dpi(hwnd, _)
-            | Event::Menu(hwnd) => hwnd,
+            | Event::Menu(hwnd)
+            | Event::TrayMenu(hwnd)
+            | Event::Recent(hwnd) => hwnd,
             _ => return Ok(()),
         };
         if self.license_window == Some(hwnd) && matches!(event, Event::Close(_)) {
@@ -441,9 +455,10 @@ impl Application {
                     &card,
                     view.drawer.is_some(),
                     view.folded,
-                    self.error.as_deref(),
+                    self.error.as_deref().or(self.ui_error.as_deref()),
                 ) {
-                    self.error = Some(format!("绘制失败，等待重建：{error}"));
+                    self.paint_failures = self.paint_failures.saturating_add(1);
+                    self.record_runtime_error(format!("绘制失败，等待重建：{error}"));
                 }
             }
             Event::Submit(edit) => {
@@ -468,13 +483,12 @@ impl Application {
                     self.reveal(index)?;
                 }
             }
-            Event::Close(_) => unsafe {
-                let _ = ShowWindow(self.views[index].hwnd, SW_HIDE);
-            },
+            Event::Close(_) => self.hide_card(index),
+            Event::Recent(_) => self.recent = index,
             Event::Dpi(_, rect) => {
                 let view = &mut self.views[index];
                 unsafe {
-                    SetWindowPos(
+                    platform::place(
                         view.hwnd,
                         None,
                         rect.left,
@@ -503,7 +517,12 @@ impl Application {
                 view.redraw();
             }
             Event::Command(_, id, notification) => {
-                self.recent = index;
+                if notification == BN_CLICKED as u16
+                    || id == LIST && notification == LBN_SELCHANGE as u16
+                    || id == QUICK && unsafe { GetFocus() } == self.views[index].control(QUICK)
+                {
+                    self.recent = index;
+                }
                 match id {
                     QUICK if notification == EN_CHANGE as u16 => {
                         self.snapshot.cards[index].draft =
@@ -512,11 +531,11 @@ impl Application {
                     }
                     MENU => {
                         self.menu_open = true;
-                        let selected = Menu::new()
+                        let selected = Menu::tray()
                             .map_err(|error| error.to_string())?
-                            .show(self.views[index].hwnd, self.snapshot.cards[index].dark);
+                            .show(self.views[index].hwnd, self.snapshot.cards[index].dark)?;
                         self.menu_open = false;
-                        self.command(selected, false)?;
+                        self.command(selected.command, false)?;
                     }
                     NEW => self.add_card()?,
                     DONE | STAR => {
@@ -572,17 +591,20 @@ impl Application {
                     _ => {}
                 }
             }
-            Event::Menu(_) => {
-                self.recent = index;
-                if self.views[index].folded {
+            Event::Menu(_) | Event::TrayMenu(_) => {
+                if matches!(event, Event::Menu(_)) {
+                    self.recent = index;
+                }
+                if matches!(event, Event::Menu(_)) && self.views[index].folded {
                     self.reveal(index)?;
                 }
                 self.menu_open = true;
-                let selected = Menu::new()
-                    .map_err(|error| error.to_string())?
-                    .show(self.views[index].hwnd, self.snapshot.cards[index].dark);
+                let selected = Menu::tray().map_err(|error| error.to_string())?.show(
+                    self.views[index].hwnd,
+                    self.snapshot.cards[self.recent].dark,
+                )?;
                 self.menu_open = false;
-                self.command(selected, false)?;
+                self.command(selected.command, false)?;
             }
             _ => {}
         }
@@ -652,10 +674,8 @@ impl Application {
                 }
             }
             2 => {
-                for view in &self.views {
-                    unsafe {
-                        let _ = ShowWindow(view.hwnd, SW_HIDE);
-                    }
+                for index in 0..self.views.len() {
+                    self.hide_card(index);
                 }
             }
             3 => self.add_card()?,
@@ -720,6 +740,7 @@ impl Application {
 
     pub fn reveal(&mut self, index: usize) -> Result<(), String> {
         let view = &mut self.views[index];
+        view.hidden = false;
         if view.folded {
             view.folded = false;
             view.overflow.clear();
@@ -727,7 +748,7 @@ impl Application {
             unsafe {
                 let style = GetWindowLongPtrW(view.hwnd, GWL_STYLE) as u32 | WS_THICKFRAME.0;
                 SetWindowLongPtrW(view.hwnd, GWL_STYLE, style as isize);
-                SetWindowPos(
+                platform::place(
                     view.hwnd,
                     None,
                     rect.left,
@@ -751,6 +772,9 @@ impl Application {
     }
 
     pub fn fold(&mut self, index: usize) {
+        if self.views[index].hidden {
+            return;
+        }
         self.views[index].expanded_rect = platform::rect(self.views[index].hwnd);
         self.views[index].folded = true;
         self.views[index].visibility();
@@ -774,7 +798,7 @@ impl Application {
     fn arrange_tabs(&mut self) {
         let mut grouped = vec![false; self.views.len()];
         for seed in 0..self.views.len() {
-            if grouped[seed] || !self.views[seed].folded {
+            if grouped[seed] || self.views[seed].hidden || !self.views[seed].folded {
                 continue;
             }
             let edge = self.views[seed].edge;
@@ -782,6 +806,7 @@ impl Application {
             let members: Vec<usize> = (seed..self.views.len())
                 .filter(|&index| {
                     self.views[index].folded
+                        && !self.views[index].hidden
                         && self.views[index].edge == edge
                         && platform::workarea(self.views[index].hwnd) == work
                 })
@@ -847,10 +872,17 @@ impl Application {
             self.save();
         }
         let now = self.started.elapsed().as_millis() as u64;
-        let mut cursor = POINT::default();
-        unsafe {
-            GetCursorPos(&mut cursor).map_err(|error| error.to_string())?;
-        }
+        let cursor = match platform::cursor_position() {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                for view in &mut self.views {
+                    view.hide = HoverDelay::default();
+                    view.open = HoverDelay::default();
+                }
+                self.record_runtime_error(error);
+                return Ok(());
+            }
+        };
         for index in 0..self.views.len() {
             let view = &mut self.views[index];
             if !unsafe { IsWindowVisible(view.hwnd) }.as_bool() {
@@ -875,30 +907,24 @@ impl Application {
                         self.reveal(index)?;
                     } else {
                         self.menu_open = true;
-                        let menu =
-                            Menu(unsafe { CreatePopupMenu().map_err(|error| error.to_string())? });
-                        for &member in &overflow {
-                            let name = platform::wide(&format!(
-                                "{} · {}",
-                                self.snapshot.cards[member].name,
-                                member + 1
-                            ));
-                            unsafe {
-                                AppendMenuW(
-                                    menu.0,
-                                    MF_STRING,
+                        let entries = overflow
+                            .iter()
+                            .map(|&member| {
+                                (
                                     member + 1000,
-                                    PCWSTR(name.as_ptr()),
+                                    format!(
+                                        "{} · {}",
+                                        self.snapshot.cards[member].name,
+                                        member + 1
+                                    ),
                                 )
-                                .map_err(|error| error.to_string())?;
-                            }
-                        }
+                            })
+                            .collect::<Vec<_>>();
+                        let menu = Menu::overflow(&entries).map_err(|error| error.to_string())?;
                         let choice =
-                            menu.show(self.views[index].hwnd, self.snapshot.cards[index].dark);
+                            menu.show(self.views[index].hwnd, self.snapshot.cards[index].dark)?;
                         self.menu_open = false;
-                        if choice >= 1000 && overflow.contains(&(choice as usize - 1000)) {
-                            self.reveal(choice as usize - 1000)?;
-                        }
+                        self.select_overflow(&overflow, choice.command)?;
                         self.views[index].open = HoverDelay::default();
                     }
                 }
@@ -953,7 +979,9 @@ impl Application {
         unsafe {
             let mut message = MSG::default();
             if GetMessageW(&mut message, None, 0, 0).0 == -1 {
-                return Err(windows::core::Error::from_win32().to_string());
+                self.record_runtime_error(windows::core::Error::from_win32().to_string());
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                return Ok(());
             }
             if message.message == WM_QUIT {
                 self.quit();
@@ -970,6 +998,33 @@ impl Application {
 
     pub fn is_isolated(&self) -> bool {
         self.isolated
+    }
+
+    fn record_runtime_error(&mut self, error: String) {
+        eprintln!("可恢复的界面错误：{error}");
+        self.runtime_failures = self.runtime_failures.saturating_add(1);
+        self.ui_error = Some(error);
+    }
+
+    pub fn hide_card(&mut self, index: usize) {
+        let view = &mut self.views[index];
+        view.hidden = true;
+        view.overflow.clear();
+        view.hide = HoverDelay::default();
+        view.open = HoverDelay::default();
+        unsafe {
+            let _ = ShowWindow(view.hwnd, SW_HIDE);
+        }
+    }
+
+    pub fn select_overflow(&mut self, members: &[usize], command: u32) -> Result<(), String> {
+        if command >= 1000 {
+            let member = command as usize - 1000;
+            if members.contains(&member) && member < self.views.len() {
+                self.reveal(member)?;
+            }
+        }
+        Ok(())
     }
 }
 

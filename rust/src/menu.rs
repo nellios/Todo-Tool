@@ -10,7 +10,46 @@ use windows::{
 };
 
 thread_local! { static APPEARANCE: Cell<(bool, u32)> = const { Cell::new((false, 96)) }; }
-thread_local! { static DRAW_COUNT: Cell<u32> = const { Cell::new(0) }; }
+thread_local! { static TRACKING: Cell<bool> = const { Cell::new(false) }; }
+pub fn tracking() -> bool {
+    TRACKING.with(Cell::get)
+}
+struct Tracking;
+impl Drop for Tracking {
+    fn drop(&mut self) {
+        TRACKING.with(|tracking| tracking.set(false));
+    }
+}
+thread_local! { static TRACE: Cell<MenuTrace> = const { Cell::new(MenuTrace { entered: 0, initialized: 0, exited: 0, draws: 0, cancelled_by_timer: 0 }) }; }
+thread_local! { static AUTOMATION: Cell<Option<SmokeAction>> = const { Cell::new(None) }; }
+
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
+pub struct MenuTrace {
+    pub entered: u32,
+    pub initialized: u32,
+    pub exited: u32,
+    pub draws: u32,
+    pub cancelled_by_timer: u32,
+}
+#[derive(Clone, Copy)]
+enum SmokeAction {
+    Cancel,
+    Select { position: usize, posted: bool },
+}
+#[derive(Clone, Copy, PartialEq)]
+enum MenuKind {
+    Tray,
+    Overflow,
+}
+pub struct Menu {
+    pub handle: HMENU,
+    kind: MenuKind,
+}
+pub struct MenuOutcome {
+    pub command: u32,
+    pub trace: MenuTrace,
+    pub owner_draw: bool,
+}
 
 pub const COMMANDS: &[(usize, &str)] = &[
     (1, "显示全部"),
@@ -21,7 +60,7 @@ pub const COMMANDS: &[(usize, &str)] = &[
     (0, ""),
     (5, "退出"),
 ];
-pub struct Menu(pub HMENU);
+
 pub fn high_contrast() -> bool {
     unsafe {
         let mut contrast = HIGHCONTRASTW {
@@ -38,25 +77,101 @@ pub fn high_contrast() -> bool {
             || contrast.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0
     }
 }
-impl Menu {
-    pub fn smoke_show(&self, owner: HWND, dark: bool) -> windows::core::Result<(u32, u32)> {
-        DRAW_COUNT.with(|count| count.set(0));
-        unsafe {
-            if SetTimer(owner, 2, 200, None) == 0 {
-                return Err(windows::core::Error::from_win32());
-            }
-            let command = self.show(owner, dark);
-            let _ = KillTimer(owner, 2);
-            Ok((command, DRAW_COUNT.with(Cell::get)))
+
+pub fn observe_message(message: u32) {
+    TRACE.with(|trace| {
+        let mut value = trace.get();
+        match message {
+            WM_ENTERMENULOOP => value.entered += 1,
+            WM_INITMENUPOPUP => value.initialized += 1,
+            WM_EXITMENULOOP => value.exited += 1,
+            _ => {}
+        }
+        trace.set(value);
+    });
+}
+
+pub(super) fn arm_smoke_selection(position: usize) {
+    AUTOMATION.with(|action| {
+        action.set(Some(SmokeAction::Select {
+            position,
+            posted: false,
+        }))
+    });
+}
+
+pub fn smoke_timer(_owner: HWND) {
+    let action = AUTOMATION.with(Cell::get);
+    unsafe {
+        if let Some(SmokeAction::Select {
+            position,
+            posted: false,
+        }) = action
+        {
+            AUTOMATION.with(|action| {
+                action.set(Some(SmokeAction::Select {
+                    position,
+                    posted: true,
+                }))
+            });
+            let mut popup = HWND::default();
+            let _ = EnumThreadWindows(
+                windows::Win32::System::Threading::GetCurrentThreadId(),
+                Some(find_menu_window),
+                LPARAM(&mut popup as *mut _ as isize),
+            );
+            let _ = PostMessageW(popup, WM_CHAR, WPARAM('~' as usize), LPARAM(0));
+        } else if action.is_some() && EndMenu().is_ok() {
+            TRACE.with(|trace| {
+                let mut value = trace.get();
+                value.cancelled_by_timer += 1;
+                trace.set(value);
+            });
         }
     }
-    pub fn new() -> windows::core::Result<Self> {
+}
+
+pub fn smoke_menu_char() -> Option<LRESULT> {
+    match AUTOMATION.with(Cell::get) {
+        Some(SmokeAction::Select {
+            position,
+            posted: true,
+        }) => Some(LRESULT(((MNC_EXECUTE as usize) << 16 | position) as isize)),
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn find_menu_window(hwnd: HWND, data: LPARAM) -> BOOL {
+    let mut class = [0_u16; 32];
+    let length = GetClassNameW(hwnd, &mut class) as usize;
+    if class[..length] == [35, 51, 50, 55, 54, 56] && IsWindowVisible(hwnd).as_bool() {
+        *(data.0 as *mut HWND) = hwnd;
+        return false.into();
+    }
+    true.into()
+}
+
+struct SmokeTimer(HWND);
+impl Drop for SmokeTimer {
+    fn drop(&mut self) {
         unsafe {
-            let menu = Self(CreatePopupMenu()?);
+            let _ = KillTimer(self.0, 2);
+        }
+        AUTOMATION.with(|action| action.set(None));
+    }
+}
+
+impl Menu {
+    pub fn tray() -> windows::core::Result<Self> {
+        unsafe {
+            let menu = Self {
+                handle: CreatePopupMenu()?,
+                kind: MenuKind::Tray,
+            };
             for &(id, name) in COMMANDS {
                 let name = wide(name);
                 AppendMenuW(
-                    menu.0,
+                    menu.handle,
                     if id == 0 { MF_SEPARATOR } else { MF_STRING },
                     id,
                     PCWSTR(name.as_ptr()),
@@ -65,43 +180,100 @@ impl Menu {
             Ok(menu)
         }
     }
-    pub fn show(&self, owner: HWND, dark: bool) -> u32 {
+    pub fn overflow(entries: &[(usize, String)]) -> windows::core::Result<Self> {
         unsafe {
-            let dpi = GetDpiForWindow(owner).max(96);
-            APPEARANCE.with(|appearance| appearance.set((dark, dpi)));
-            let high_contrast = high_contrast();
-            if !high_contrast && GetMenuItemCount(self.0) == 7 {
+            let menu = Self {
+                handle: CreatePopupMenu()?,
+                kind: MenuKind::Overflow,
+            };
+            for (id, name) in entries {
+                let name = wide(name);
+                AppendMenuW(menu.handle, MF_STRING, *id, PCWSTR(name.as_ptr()))?;
+            }
+            Ok(menu)
+        }
+    }
+    pub fn smoke_show(&self, owner: HWND, dark: bool) -> Result<MenuOutcome, String> {
+        AUTOMATION.with(|action| action.set(Some(SmokeAction::Cancel)));
+        let outcome = self.show(owner, dark)?;
+        if outcome.command != 0
+            || outcome.trace.cancelled_by_timer != 1
+            || outcome.owner_draw && outcome.trace.draws < COMMANDS.len() as u32
+        {
+            return Err("smoke 菜单绘制或关闭证据不足".into());
+        }
+        Ok(outcome)
+    }
+    pub fn smoke_select(
+        &self,
+        owner: HWND,
+        dark: bool,
+        position: usize,
+    ) -> Result<MenuOutcome, String> {
+        arm_smoke_selection(position);
+        self.show(owner, dark)
+    }
+    pub fn show(&self, owner: HWND, dark: bool) -> Result<MenuOutcome, String> {
+        TRACKING.with(|tracking| tracking.set(true));
+        let _tracking = Tracking;
+        unsafe {
+            APPEARANCE.with(|appearance| appearance.set((dark, GetDpiForWindow(owner).max(96))));
+            let owner_draw = self.kind == MenuKind::Tray && !high_contrast();
+            if self.kind == MenuKind::Tray {
                 for (position, &(id, name)) in COMMANDS.iter().enumerate() {
                     let mut name = wide(name);
                     let info = MENUITEMINFOW {
                         cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
                         fMask: MIIM_FTYPE | MIIM_DATA | MIIM_STRING,
-                        fType: if id == 0 {
-                            MFT_SEPARATOR | MFT_OWNERDRAW
-                        } else {
-                            MFT_OWNERDRAW
-                        },
+                        fType: if id == 0 { MFT_SEPARATOR } else { MFT_STRING }
+                            | if owner_draw {
+                                MFT_OWNERDRAW
+                            } else {
+                                MFT_STRING
+                            },
                         dwItemData: id,
                         dwTypeData: PWSTR(name.as_mut_ptr()),
                         ..Default::default()
                     };
-                    let _ = SetMenuItemInfoW(self.0, position as u32, true, &info);
+                    SetMenuItemInfoW(self.handle, position as u32, true, &info)
+                        .map_err(|error| error.to_string())?;
                 }
             }
-            let mut cursor = POINT::default();
-            let _ = GetCursorPos(&mut cursor);
+            let cursor = crate::platform::cursor_position()?;
             let _ = SetForegroundWindow(owner);
-            let selected = TrackPopupMenu(
-                self.0,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                cursor.x,
-                cursor.y,
-                0,
-                owner,
-                None,
-            );
+            TRACE.with(|trace| trace.set(MenuTrace::default()));
+            let _timer = if AUTOMATION.with(Cell::get).is_some() {
+                if SetTimer(owner, 2, 120, None) == 0 {
+                    return Err("smoke 菜单计时器创建失败".into());
+                }
+                Some(SmokeTimer(owner))
+            } else {
+                None
+            };
+            let selected = if crate::smoke::take_fault(crate::smoke::Fault::Menu) {
+                0
+            } else {
+                TrackPopupMenu(
+                    self.handle,
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                    cursor.x,
+                    cursor.y,
+                    0,
+                    owner,
+                    None,
+                )
+                .0 as u32
+            };
+            let trace = TRACE.with(Cell::get);
             let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
-            selected.0 as u32
+            if trace.entered != 1 || trace.initialized != 1 || trace.exited != 1 {
+                return Err("菜单生命周期未完成：未证明显示并正常退出".into());
+            }
+            Ok(MenuOutcome {
+                command: selected,
+                trace,
+                owner_draw,
+            })
         }
     }
 }
@@ -128,7 +300,11 @@ pub unsafe fn draw_message(_hwnd: HWND, message: u32, data: LPARAM) -> Option<LR
     if draw.CtlType != ODT_MENU {
         return None;
     }
-    DRAW_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+    TRACE.with(|trace| {
+        let mut value = trace.get();
+        value.draws = value.draws.saturating_add(1);
+        trace.set(value);
+    });
     let background = if dark {
         COLORREF(0x002b2b2b)
     } else {
@@ -231,7 +407,7 @@ pub unsafe fn draw_message(_hwnd: HWND, message: u32, data: LPARAM) -> Option<LR
 impl Drop for Menu {
     fn drop(&mut self) {
         unsafe {
-            let _ = DestroyMenu(self.0);
+            let _ = DestroyMenu(self.handle);
         }
     }
 }

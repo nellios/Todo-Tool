@@ -98,6 +98,12 @@ impl Renderer {
         folded: bool,
         error: Option<&str>,
     ) -> windows::core::Result<()> {
+        if crate::smoke::take_fault(crate::smoke::Fault::Paint) {
+            return Err(windows::core::Error::new(
+                windows::core::HRESULT(0x80004005_u32 as i32),
+                "injected render failure",
+            ));
+        }
         unsafe {
             let mut rect = RECT::default();
             GetClientRect(hwnd, &mut rect)?;

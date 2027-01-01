@@ -4,6 +4,7 @@ mod app;
 mod docking;
 mod domain;
 mod input;
+mod isolation;
 mod menu;
 mod platform;
 mod render;
@@ -29,7 +30,7 @@ fn run() -> Result<(), String> {
     let config = smoke::Launch::parse(&arguments)?;
     let _instance = platform::Instance::acquire(&config.mutex)?;
     let _com = platform::ComApartment::initialize()?;
-    let database = store::Store::open(&config.database)?;
+    let database = config.open_store()?;
     let mut app = app::Application::new(database, config.isolated)?;
     if config.isolated && app.views.len() == 1 && config.phase.as_deref() != Some("read") {
         app.add_card()?;

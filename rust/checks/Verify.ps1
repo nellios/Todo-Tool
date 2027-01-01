@@ -7,6 +7,11 @@ $runId = [Guid]::NewGuid().ToString('N')
 $runRoot = Join-Path $rustRoot ("artifacts/checks/" + $runId)
 New-Item -ItemType Directory -Path $runRoot | Out-Null
 $results = [System.Collections.Generic.List[object]]::new()
+function Get-SourceManifest {
+    @('.cargo/config.toml','Cargo.toml','Cargo.lock','THIRD_PARTY_NOTICES.txt','checks/Verify.ps1') + @(Get-ChildItem -LiteralPath (Join-Path $rustRoot 'src') -Filter '*.rs' -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($rustRoot,$_.FullName) }) | Sort-Object | ForEach-Object { [ordered]@{path=$_; sha256=(Get-FileHash -LiteralPath (Join-Path $rustRoot $_) -Algorithm SHA256).Hash} }
+}
+$sourceBefore = @(Get-SourceManifest)
+$buildHead = git rev-parse HEAD
 function Invoke-Check([string]$Name, [string[]]$Arguments) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $log = Join-Path $runRoot ($Name + '.log')
@@ -30,6 +35,8 @@ $workRoot = Join-Path $runRoot 'work'
 New-Item -ItemType Directory -Path $appRoot,$workRoot | Out-Null
 $copyExe = Join-Path $appRoot 'TodoRust.exe'
 Copy-Item -LiteralPath $releaseExe -Destination $copyExe
+$sourceAfter = @(Get-SourceManifest)
+if (($sourceBefore | ConvertTo-Json -Compress) -ne ($sourceAfter | ConvertTo-Json -Compress)) { throw 'Build inputs changed during verification' }
 if (@(Get-ChildItem -LiteralPath $appRoot -Force).Count -ne 1) { throw 'EXE-only directory contains extra files' }
 if (@(Get-ChildItem -LiteralPath $workRoot -Force).Count -ne 0) { throw 'Working directory is not empty' }
 $smokeToken = [Guid]::NewGuid().ToString('N')
@@ -74,6 +81,44 @@ $reuse = Start-Process -FilePath $copyExe -ArgumentList @('--smoke',$smokeToken,
 if (!$reuse.WaitForExit(10000)) { throw 'Reused-root process did not exit' }
 $reuse.Refresh()
 if ($reuse.ExitCode -ne 2) { throw 'Smoke write reused existing root' }
+$negativeChecks = @()
+function Invoke-Negative([string]$Name, [string]$Token, [string]$Phase, [string]$ExpectedError) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stderr = Join-Path $runRoot ($Name+'.stderr.log')
+    $process = Start-Process -FilePath $copyExe -ArgumentList @('--smoke',$Token,$Phase) -WorkingDirectory $workRoot -RedirectStandardError $stderr -PassThru -WindowStyle Hidden
+    if (!$process.WaitForExit(30000)) { throw "Negative $Name did not exit normally" }
+    $process.Refresh()
+    $errorText = Get-Content -Raw -LiteralPath $stderr
+    if ($process.ExitCode -ne 2 -or $errorText -notmatch $ExpectedError) { throw "Negative $Name did not reach its expected failure: $errorText" }
+    $timer.Stop()
+    [ordered]@{name=$Name; exit_code=$process.ExitCode; seconds=$timer.Elapsed.TotalSeconds; expected_error=$ExpectedError; stderr=$stderr}
+}
+foreach ($fault in @(@('render-failure','injected render failure'),@('menu-failure','菜单生命周期'))) {
+    $negativeChecks += Invoke-Negative $fault[0] ([Guid]::NewGuid().ToString('N')) $fault[0] $fault[1]
+}
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('TodoRust-LinkTargets-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $fixtureRoot | Out-Null
+$fixtureDb = Join-Path $fixtureRoot 'todo.db'
+Copy-Item -LiteralPath (Join-Path $smokeRoot 'todo.db') -Destination $fixtureDb
+$fixtureHash = (Get-FileHash -LiteralPath $fixtureDb -Algorithm SHA256).Hash
+$linkChecks = @()
+foreach ($kind in @('HardLink','SymbolicLink','Junction')) {
+    $linkToken = [Guid]::NewGuid().ToString('N')
+    $linkRoot = Join-Path ([IO.Path]::GetTempPath()) ('TodoRust-Prototype-' + $linkToken)
+    if ($kind -eq 'Junction') {
+        New-Item -ItemType Junction -Path $linkRoot -Value $fixtureRoot | Out-Null
+    } else {
+        New-Item -ItemType Directory -Path $linkRoot | Out-Null
+        try { New-Item -ItemType $kind -Path (Join-Path $linkRoot 'todo.db') -Value $fixtureDb | Out-Null } catch {
+            if ($kind -ne 'SymbolicLink' -or $_.Exception.Message -notmatch 'privilege|权限|特权|管理员|administrator') { throw }
+            $linkChecks += [ordered]@{kind=$kind; status='skipped_no_symlink_privilege'; reason=$_.Exception.Message}
+            continue
+        }
+    }
+    $negative = Invoke-Negative ('link-'+$kind) $linkToken 'read' '硬链接|重解析点|最终路径'
+    if ((Get-FileHash -LiteralPath $fixtureDb -Algorithm SHA256).Hash -ne $fixtureHash) { throw "$kind changed the outside temporary database" }
+    $linkChecks += [ordered]@{kind=$kind; status='rejected_target_unchanged'; process=$negative; target_sha256=$fixtureHash}
+}
 $dumpbin = 'C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/dumpbin.exe'
 if (!(Test-Path -LiteralPath $dumpbin)) { throw 'Existing dumpbin not found; do not install a toolchain' }
 $dependencies = & $dumpbin /dependents $copyExe 2>&1
@@ -87,6 +132,6 @@ foreach ($import in $imports) {
     if ($import -notmatch '^api-ms-' -and !(Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) $import))) { throw "Non-system direct import: $import" }
 }
 $info = Get-Item -LiteralPath $copyExe
-$summary = [ordered]@{run_id=$runId; exe=$copyExe; bytes=$info.Length; sha256=(Get-FileHash -LiteralPath $copyExe -Algorithm SHA256).Hash; smoke_root=$smokeRoot; processes=$processes; duplicate_exit=$duplicateExit; invalid_exit=$invalid.ExitCode; reuse_exit=$reuse.ExitCode; dumpbin_exit=$dumpExit; imports=$imports; system_modules_only=($externalModules.Count -eq 0); external_modules=@($externalModules); commands=@($results); windows=[Environment]::OSVersion.VersionString; powershell=$PSVersionTable.PSVersion.ToString()}
+$summary = [ordered]@{run_id=$runId; exe=$copyExe; bytes=$info.Length; sha256=(Get-FileHash -LiteralPath $copyExe -Algorithm SHA256).Hash; smoke_root=$smokeRoot; processes=$processes; duplicate_exit=$duplicateExit; invalid_exit=$invalid.ExitCode; reuse_exit=$reuse.ExitCode; negative_checks=$negativeChecks; link_checks=$linkChecks; build_head=$buildHead; source_manifest=$sourceAfter; dumpbin_exit=$dumpExit; imports=$imports; system_modules_only=($externalModules.Count -eq 0); external_modules=@($externalModules); commands=@($results); windows=[Environment]::OSVersion.VersionString; powershell=$PSVersionTable.PSVersion.ToString()}
 $summary | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $runRoot 'verification.json') -Encoding utf8
 $summary | ConvertTo-Json -Depth 7

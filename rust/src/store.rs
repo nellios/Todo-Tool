@@ -1,4 +1,4 @@
-use crate::domain::Snapshot;
+use crate::{domain::Snapshot, isolation::DatabaseGuard};
 use std::os::windows::ffi::OsStrExt;
 use std::{ffi::c_void, marker::PhantomData, path::Path, ptr::NonNull, rc::Rc};
 
@@ -25,11 +25,18 @@ extern "C" {
     fn sqlite3_column_bytes16(statement: *mut c_void, column: i32) -> i32;
     fn sqlite3_finalize(statement: *mut c_void) -> i32;
     fn sqlite3_errmsg16(database: *mut c_void) -> *const u16;
+    fn sqlite3_file_control(
+        database: *mut c_void,
+        name: *const u8,
+        operation: i32,
+        argument: *mut c_void,
+    ) -> i32;
 }
 
 pub struct Store {
     handle: NonNull<c_void>,
     thread_bound: PhantomData<Rc<()>>,
+    isolation: Option<DatabaseGuard>,
 }
 
 struct Statement<'store> {
@@ -40,6 +47,16 @@ struct Statement<'store> {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_guard(path, None)
+    }
+
+    pub fn open_isolated(path: &Path) -> Result<Self, String> {
+        let guard = DatabaseGuard::acquire(path)?;
+        let actual = guard.path().to_path_buf();
+        Self::open_with_guard(&actual, Some(guard))
+    }
+
+    fn open_with_guard(path: &Path, isolation: Option<DatabaseGuard>) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
@@ -54,14 +71,32 @@ impl Store {
         let store = Self {
             handle,
             thread_bound: PhantomData,
+            isolation,
         };
         store.check(code)?;
+        store.validate_isolation()?;
         store.execute("PRAGMA busy_timeout=1500", None)?;
         store.execute(
             "CREATE TABLE IF NOT EXISTS rust_state(id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)",
             None,
         )?;
         Ok(store)
+    }
+
+    fn validate_isolation(&self) -> Result<(), String> {
+        if let Some(guard) = &self.isolation {
+            let mut handle = windows::Win32::Foundation::HANDLE::default();
+            self.check(unsafe {
+                sqlite3_file_control(
+                    self.handle.as_ptr(),
+                    std::ptr::null(),
+                    29,
+                    &mut handle as *mut _ as _,
+                )
+            })?;
+            guard.validate_sqlite_handle(handle)?;
+        }
+        Ok(())
     }
 
     fn check(&self, code: i32) -> Result<(), String> {
@@ -84,6 +119,7 @@ impl Store {
     }
 
     fn execute(&self, sql: &str, data: Option<&str>) -> Result<Option<String>, String> {
+        self.validate_isolation()?;
         let wide: Vec<u16> = sql.encode_utf16().chain(Some(0)).collect();
         let mut raw = std::ptr::null_mut();
         let code = unsafe {
@@ -165,6 +201,18 @@ impl Store {
         )?;
         Ok(())
     }
+
+    pub(super) fn smoke_exclusive(&self, locked: bool) -> Result<(), String> {
+        self.execute(
+            if locked {
+                "BEGIN EXCLUSIVE"
+            } else {
+                "ROLLBACK"
+            },
+            None,
+        )?;
+        Ok(())
+    }
 }
 
 impl Drop for Statement<'_> {
@@ -189,9 +237,33 @@ impl Drop for Store {
 mod tests {
     use super::*;
     #[test]
-    fn unicode_restart_corruption_and_lock() {
+    fn isolated_native_handle_validation_and_hardlink_rejection() {
+        let token = unsafe { windows::Win32::System::Com::CoCreateGuid().unwrap() };
         let root =
-            std::env::temp_dir().join(format!("TodoRust-unit-{}-中文𠮷", std::process::id()));
+            std::env::temp_dir().join(format!("TodoRust-Prototype-{:032x}", token.to_u128()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("todo.db");
+        {
+            let store = Store::open_isolated(&path).unwrap();
+            store.save(&Snapshot::default()).unwrap();
+        }
+        {
+            let store = Store::open_isolated(&path).unwrap();
+            assert_eq!(store.load().unwrap(), Snapshot::default());
+        }
+        let target = root.join("target.db");
+        std::fs::rename(&path, &target).unwrap();
+        let original = std::fs::read(&target).unwrap();
+        std::fs::hard_link(&target, &path).unwrap();
+        assert!(Store::open_isolated(&path).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn unicode_restart_corruption_and_lock() {
+        let token = unsafe { windows::Win32::System::Com::CoCreateGuid().unwrap() };
+        let root =
+            std::env::temp_dir().join(format!("TodoRust-unit-{:032x}-中文𠮷", token.to_u128()));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("test.db");
         let mut expected = Snapshot::default();

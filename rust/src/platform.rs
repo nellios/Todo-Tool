@@ -21,6 +21,8 @@ pub enum Event {
     Bounds(HWND),
     Dpi(HWND, RECT),
     Menu(HWND),
+    TrayMenu(HWND),
+    Recent(HWND),
     ShowAll,
     Interaction(bool),
 }
@@ -33,6 +35,42 @@ pub fn drain() -> Vec<Event> {
 }
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
+}
+
+pub fn cursor_position() -> Result<POINT, String> {
+    if crate::smoke::take_fault(crate::smoke::Fault::Cursor) {
+        return Err("injected cursor failure".into());
+    }
+    let mut point = POINT::default();
+    unsafe {
+        GetCursorPos(&mut point).map_err(|error| error.to_string())?;
+    }
+    Ok(point)
+}
+
+pub unsafe fn place(
+    hwnd: HWND,
+    after: Option<HWND>,
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    flags: SET_WINDOW_POS_FLAGS,
+) -> windows::core::Result<()> {
+    if crate::smoke::take_fault(crate::smoke::Fault::WindowPosition) {
+        return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+            0x80004005_u32 as i32,
+        )));
+    }
+    SetWindowPos(
+        hwnd,
+        after.unwrap_or_default(),
+        left,
+        top,
+        width,
+        height,
+        flags,
+    )
 }
 
 pub fn effects_enabled() -> bool {
@@ -185,6 +223,12 @@ unsafe extern "system" fn window_proc(
 }
 
 unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPARAM) -> LRESULT {
+    if message == WM_MENUCHAR {
+        if let Some(result) = crate::menu::smoke_menu_char() {
+            return result;
+        }
+    }
+    crate::menu::observe_message(message);
     if let Some(result) = crate::menu::draw_message(hwnd, message, data) {
         return result;
     }
@@ -213,6 +257,10 @@ unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPAR
             enqueue(Event::Click(hwnd));
             LRESULT(0)
         }
+        WM_LBUTTONDOWN | WM_NCLBUTTONDOWN => {
+            enqueue(Event::Recent(hwnd));
+            DefWindowProcW(hwnd, message, parameter, data)
+        }
         WM_GETMINMAXINFO => {
             if data.0 != 0 {
                 let limits = &mut *(data.0 as *mut MINMAXINFO);
@@ -226,7 +274,7 @@ unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPAR
         }
         WM_TIMER => {
             if parameter.0 == 2 {
-                let _ = EndMenu();
+                crate::menu::smoke_timer(hwnd);
                 return LRESULT(0);
             }
             enqueue(Event::Timer);
@@ -284,7 +332,7 @@ unsafe fn window_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPAR
         value if value == WM_APP + 10 => {
             let kind = data.0 as u16 as u32;
             if kind == WM_CONTEXTMENU || kind == WM_RBUTTONUP {
-                enqueue(Event::Menu(hwnd));
+                enqueue(Event::TrayMenu(hwnd));
             }
             if kind == WM_LBUTTONDBLCLK || kind == windows::Win32::UI::Shell::NIN_SELECT {
                 enqueue(Event::ShowAll);

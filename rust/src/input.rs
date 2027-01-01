@@ -80,7 +80,7 @@ unsafe fn input_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPARA
     } else {
         false
     };
-    let parent = if message == WM_KEYDOWN && key == VK_ESCAPE.0 {
+    let parent = if message == WM_SETFOCUS || message == WM_KEYDOWN && key == VK_ESCAPE.0 {
         GetParent(hwnd).unwrap_or_default()
     } else {
         HWND::default()
@@ -91,6 +91,11 @@ unsafe fn input_message(hwnd: HWND, message: u32, parameter: WPARAM, data: LPARA
             return;
         };
         match message {
+            WM_KILLFOCUS => {
+                state.composing = false;
+                state.candidate_enter = false;
+            }
+            WM_SETFOCUS if !crate::menu::tracking() => enqueue(Event::Recent(parent)),
             WM_IME_STARTCOMPOSITION => state.composing = true,
             WM_IME_ENDCOMPOSITION => state.composing = false,
             WM_KEYUP if key == VK_RETURN.0 => state.candidate_enter = false,

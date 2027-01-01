@@ -5,8 +5,33 @@ use crate::{
     menu::{Menu, COMMANDS},
     platform,
 };
+use std::cell::Cell;
 use std::os::windows::fs::MetadataExt;
 use std::{path::PathBuf, time::Instant};
+#[path = "regression.rs"]
+mod regression;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Fault {
+    Cursor,
+    WindowPosition,
+    Paint,
+    Menu,
+}
+thread_local! { static FAULT: Cell<Option<Fault>> = const { Cell::new(None) }; }
+pub(crate) fn take_fault(fault: Fault) -> bool {
+    FAULT.with(|pending| {
+        if pending.get() == Some(fault) {
+            pending.set(None);
+            true
+        } else {
+            false
+        }
+    })
+}
+fn inject_fault(fault: Fault) {
+    FAULT.with(|pending| pending.set(Some(fault)));
+}
 use windows::Win32::{
     Foundation::*,
     System::{Diagnostics::ToolHelp::*, Threading::*},
@@ -21,6 +46,13 @@ pub struct Launch {
 }
 
 impl Launch {
+    pub fn open_store(&self) -> Result<crate::store::Store, String> {
+        if self.isolated {
+            crate::store::Store::open_isolated(&self.database)
+        } else {
+            crate::store::Store::open(&self.database)
+        }
+    }
     pub fn parse(arguments: &[String]) -> Result<Self, String> {
         if arguments.is_empty() {
             return Ok(Self {
@@ -36,7 +68,8 @@ impl Launch {
         let valid_mode = arguments.len() == 2 && arguments[0] == "--sandbox"
             || arguments.len() == 3
                 && arguments[0] == "--smoke"
-                && ["write", "read"].contains(&arguments[2].as_str());
+                && ["write", "read", "render-failure", "menu-failure"]
+                    .contains(&arguments[2].as_str());
         if !valid_mode {
             return Err("参数错误；使用 --sandbox <GUID-N> 或 --smoke <GUID-N> write/read".into());
         }
@@ -46,7 +79,7 @@ impl Launch {
         }
         let root = std::env::temp_dir().join(format!("TodoRust-Prototype-{token}"));
         let phase = arguments.get(2).cloned();
-        if phase.as_deref() == Some("write") {
+        if phase.as_deref().is_some_and(|phase| phase != "read") {
             std::fs::create_dir(&root).map_err(|error| format!("拒绝复用 smoke 目录：{error}"))?;
         }
         if root.exists()
@@ -84,6 +117,22 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
     let quick = app.views[0].control(QUICK);
     let owner = app.views[0].hwnd;
     let mut checks = vec!["two_real_hwnds", "d2d_end_draw"];
+    let mut render_states = Vec::new();
+    let mut regression_evidence = None;
+    match phase {
+        "render-failure" => {
+            inject_fault(Fault::Paint);
+            return paint_checked(app, 0);
+        }
+        "menu-failure" => {
+            inject_fault(Fault::Menu);
+            Menu::tray()
+                .map_err(|error| error.to_string())?
+                .smoke_show(owner, false)?;
+            return Err("故障注入没有被检测".into());
+        }
+        _ => {}
+    }
     if phase == "write" {
         unsafe {
             let _ = SetForegroundWindow(owner);
@@ -194,12 +243,44 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         ensure(app.snapshot.cards[0].name == "隔离卡片", "卡片名称设置保存")?;
         checks.extend(["native_edit_undo", "card_name_settings_drawer"]);
         for command in [110, 111, 111, 111, 112, 112, 110] {
+            let before = app.snapshot.cards[0].clone();
+            let effects = app.views[0].effects;
+            let failures = app.runtime_failures;
             unsafe {
                 SendMessageW(owner, WM_COMMAND, WPARAM(command), LPARAM(0));
             }
             app.flush_events()?;
-            platform::enqueue(platform::Event::Paint(owner));
-            app.flush_events()?;
+            ensure(
+                app.runtime_failures == failures && app.error.is_none(),
+                "主题命令无运行期错误",
+            )?;
+            match command {
+                110 => ensure(app.snapshot.cards[0].dark != before.dark, "主题确实切换")?,
+                111 => ensure(
+                    app.snapshot.cards[0].alpha
+                        == match before.alpha {
+                            40 => 75,
+                            75 => 98,
+                            _ => 40,
+                        },
+                    "不透明度确实切换",
+                )?,
+                112 => {
+                    ensure(app.views[0].effects != effects, "材质开关确实切换")?;
+                    if !app.views[0].effects {
+                        ensure(!app.views[0].renderer.backdrop, "实色分支禁用材质")?;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            paint_checked(app, 0)?;
+            render_states.push(serde_json::json!({
+                "command": command, "dark": app.snapshot.cards[0].dark,
+                "alpha": app.snapshot.cards[0].alpha, "effects": app.views[0].effects,
+                "backdrop": app.views[0].renderer.backdrop,
+                "successful_frames": app.views[0].renderer.frames,
+                "paint_failures": app.paint_failures, "runtime_failures": app.runtime_failures,
+            }));
         }
         checks.push("theme_alpha_and_solid_render_calls");
         app.dock(0, Edge::Left)?;
@@ -256,6 +337,9 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
             unsafe { IsWindowVisible(app.views[29].hwnd) }.as_bool() && !app.views[29].folded,
             "隐藏的溢出卡可由命令召回",
         )?;
+        let (regression_checks, evidence) = regression::run(app, config)?;
+        checks.extend(regression_checks);
+        regression_evidence = Some(evidence);
         app.views.truncate(2);
         app.snapshot.cards.truncate(2);
         app.reveal(0)?;
@@ -267,6 +351,10 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         ensure(app.save(), "临时 SQLite 保存")?;
     } else {
         ensure(app.snapshot.cards[0].items.len() == 2, "跨进程任务恢复")?;
+        ensure(
+            app.snapshot.cards[0].draft == "保存失败恢复草稿𠮷",
+            "保存失败后解锁重启恢复",
+        )?;
         ensure(
             app.snapshot.cards[0].name == "隔离卡片",
             "跨进程卡片名称恢复",
@@ -287,20 +375,17 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         )?;
         checks.push("cross_process_sqlite_restore");
     }
-    let menu = Menu::new().map_err(|error| error.to_string())?;
-    let (menu_selection, menu_draws) = menu
-        .smoke_show(owner, false)
-        .map_err(|error| error.to_string())?;
-    ensure(menu_selection == 0, "实际菜单定时正常关闭，无命令副作用")?;
-    let (dark_selection, dark_draws) = menu
-        .smoke_show(owner, true)
-        .map_err(|error| error.to_string())?;
-    ensure(dark_selection == 0, "深色菜单定时正常关闭")?;
-    ensure(unsafe { GetMenuItemCount(menu.0) } == 7, "五命令两分隔")?;
+    let menu = Menu::tray().map_err(|error| error.to_string())?;
+    let light_menu = menu.smoke_show(owner, false)?;
+    let dark_menu = menu.smoke_show(owner, true)?;
+    ensure(
+        unsafe { GetMenuItemCount(menu.handle) } == 7,
+        "五命令两分隔",
+    )?;
     for (position, &(id, name)) in COMMANDS.iter().enumerate() {
         let mut text = [0_u16; 64];
         let length =
-            unsafe { GetMenuStringW(menu.0, position as u32, Some(&mut text), MF_BYPOSITION) };
+            unsafe { GetMenuStringW(menu.handle, position as u32, Some(&mut text), MF_BYPOSITION) };
         ensure(
             String::from_utf16_lossy(&text[..length as usize]) == name,
             "菜单原生标签和顺序",
@@ -319,12 +404,22 @@ pub fn run(app: &mut Application, config: &Launch, phase: &str) -> Result<(), St
         "系统动作 fake",
     )?;
     checks.extend(["menu_labels_order_fake_dispatch", "fake_only_services"]);
+    app.flush_events()?;
+    ensure(
+        app.runtime_failures == if phase == "write" { 2 } else { 0 },
+        "不存在未预期的运行期错误",
+    )?;
+    ensure(app.error.is_none(), "正常 smoke 不残留保存失败")?;
     let modules = modules()?;
     let root = config.database.parent().ok_or("缺少临时目录")?;
     let report = serde_json::json!({
         "phase": phase, "pid": std::process::id(), "database": config.database, "mutex": config.mutex,
-        "checks": checks, "modules": modules, "elapsed_ms": started.elapsed().as_millis(),
-        "menu_draw_callbacks": [menu_draws, dark_draws],
+        "checks": checks, "snapshot": app.snapshot,
+        "modules": modules, "elapsed_ms": started.elapsed().as_millis(),
+        "menu_draw_callbacks": [light_menu.trace.draws, dark_menu.trace.draws],
+        "menu_lifecycles": [light_menu.trace, dark_menu.trace],
+        "expected_runtime_faults": app.runtime_failures,
+        "render_states": render_states, "regressions": regression_evidence,
         "windows": app.views.iter().map(|view| serde_json::json!({"hwnd":view.hwnd.0 as usize, "dpi": unsafe { GetDpiForWindow(view.hwnd) }, "d2d_frames":view.renderer.frames, "backdrop_api_succeeded":view.renderer.backdrop})).collect::<Vec<_>>(),
         "physical_ime": "not_tested", "visual_pixels": "not_tested", "clipboard": "not_accessed", "narrator": "not_tested"
     });
@@ -344,6 +439,20 @@ fn ensure(condition: bool, message: &str) -> Result<(), String> {
     } else {
         Err(format!("smoke 失败：{message}"))
     }
+}
+
+fn paint_checked(app: &mut Application, index: usize) -> Result<(), String> {
+    let before = app.views[index].renderer.frames;
+    let failures = app.paint_failures;
+    let runtime = app.runtime_failures;
+    platform::enqueue(platform::Event::Paint(app.views[index].hwnd));
+    app.flush_events()?;
+    ensure(
+        app.views[index].renderer.frames > before
+            && app.paint_failures == failures
+            && app.runtime_failures == runtime,
+        &format!("成功绘制帧与错误计数：{:?}", app.ui_error),
+    )
 }
 
 fn enter(app: &mut Application, edit: HWND, flags: isize) -> Result<(), String> {
