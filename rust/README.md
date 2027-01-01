@@ -1,38 +1,47 @@
-# Todo Rust · 第一阶段方案
+# Todo Rust · Windows 原生原型
 
-状态：**待用户一次性确认，尚未实现 Rust 产品**。核查日期：2027-01-01（Asia/Shanghai）。
+用户已批准 Windows 11 x64 原生路线，当前有独立 Cargo 工程和可运行的 `TodoRust.exe`。这是验证高风险路径的原型，**尚未通过全部 P1 门槛，也不是现用 C# 版本的完整替代品**。实际结果、失败和待测项见 [HANDOFF.md](HANDOFF.md)。
 
-用户已决定使用 Rust，保留现有 C# 稳定版本，在独立 `rust/` 目录参照重写。此前消息中的“rest”按上下文解释为 Rust，不是 REST 服务。本阶段仅调研、规格和实施建议；没有 `Cargo.toml`、Rust 源码、依赖安装或可运行 Rust EXE。
+## 边界
 
-## 已确定的目标
+- Rust + windows-rs 的 windows crate、Win32 HWND、Direct2D/DirectWrite、原生 EDIT/LISTBOX/BUTTON 与 HMENU。系统 winsqlite3.dll，serde JSON 快照。无 WebView 或桌面框架。
+- C# 源码、发布配置、旧 `Todo.exe` 和现用数据保留。默认 Rust 数据为 `%LOCALAPPDATA%/Todo-Tool-Rust/todo.db`，mutex 为 `Local\TodoTool.Rust.V1`。没有自动探测、迁移或共写 C# 数据的路径。
+- 本轮只执行 GUID 临时目录入口；通知和启动项只有 fake，未发送真实通知或写启动项。独立 Shell 图标使用 Rust HWND/uID，与现用 Todo 无关。
+- 静态 CRT 在项目局部配置；体积以实测为准，10 MiB 不是硬指标。不 push/merge/发布，等待主聊天独立审查。
 
-- 面向 Windows 11 x64 的中文离线个人桌面待办；保持现版多卡片、托盘、贴边、提醒和本地恢复习惯。
-- 原生单 EXE 交付，用户无需另装 .NET、Rust 或 VC Redistributable。允许依赖 Windows 自带的系统 DLL、字体、DWM 和驱动，明确列出依赖，不把 WebView 或系统运行时成本隐去。
-- C# 源码、发布配置、现用数据和已验证的 EXE 完整保留。Rust 独立开发、独立命名、独立数据路径和单实例标识，不能覆盖现用程序。
-- 10 MiB 以内是曾讨论的候选目标，**不是已确认的硬预算**。先测完整高风险原型，再决定体积与视觉/输入体验的取舍，不预先承诺数字。
+## 本地构建与隔离运行
 
-## 阅读顺序
+使用现有 Rust/MSVC/Windows SDK，不安装或升级工具。所有 cargo 命令在 `rust/` 下执行，确保读取本目录 `.cargo/config.toml` 的静态 CRT 配置。不要仅从根目录传 manifest-path 后误以为配置也自动生效。
 
-1. [BASELINE.md](BASELINE.md)：源码核对、功能/视觉验收对照、旧验证能证明与不能证明的内容。
-2. [RESEARCH.md](RESEARCH.md)：只读构建环境、三个 Rust UI 候选、维护/许可/安全证据及推荐理由。
-3. [PLAN.md](PLAN.md)：建议架构、独立数据与兼容策略、原型门槛、后续实现和交付验收。
+```powershell
+Set-Location rust
+cargo fmt --all -- --check
+cargo check --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --target x86_64-pc-windows-msvc --locked
+$sandboxToken = [Guid]::NewGuid().ToString('N')
+./target/x86_64-pc-windows-msvc/release/TodoRust.exe --sandbox $sandboxToken
+```
 
-本目录文档是 Rust 方案的项目主副本。根目录 [README.md](../README.md) 和 [V6.md](../V6.md) 仍描述 C# 版本。此处的模块名、命令和验收场景若注明“计划”，均不代表已经存在或执行。
+`--sandbox` 创建两张空卡，不放演示任务。通过原生快速输入按 Enter 添加，选择任务后完成/星标/编辑，抽屉保存或 Esc 取消。浅深色、不透明度 40/75/98、实色回退和胶囊样式按钮用于原型试验；卡片设置目前仅改卡片名称。贴边按钮和标题拖动可进入左/右/上收起路径。退出使用原型自己的菜单，窗口关闭只隐藏。
 
-## 推荐与关键取舍
+`--sandbox <GUID-N>` 数据固定在 `%TEMP%/TodoRust-Prototype-<小写GUID>/todo.db`，与默认入口及 C# 分离。临时标识归一化大小写；拒绝非法参数和目录重解析点。**本轮不要无参数启动**，以便验证一直保持临时数据边界。
 
-建议先批准一轮 **`windows-rs` 的 `windows` crate + Win32 HWND + Direct2D/DirectWrite + 原生 EDIT/RichEdit 输入控件** 的隔离原型；SQLite 沿用 Windows 自带 `winsqlite3.dll`，JSON 拟用 `serde`/`serde_json`。UI 不采用 WebView。先复用操作系统的文本编辑、IME、字体和 Shell 行为，将自绘限制在卡片、抽屉、进度和局部样式。
+完整自动验证脚本会新建 EXE-only 目录和空工作目录，先写入并正常退出，再启动另一进程恢复；另测非法参数、复用目录、大小写 GUID 的重复实例拒绝，记录 dumpbin 和进程模块。它会启动原型 GUI/独立图标，不操作现用 Todo。
 
-该路线最有利于控制单 EXE 体积、Windows 集成和现版视觉细节，但要自行承担布局、焦点、键盘导航、UI Automation、自绘控件和 DPI 的工程成本。尤其是原生子输入框与透明/合成窗口的组合、Win11 风格菜单的可访问性，必须先过原型门槛。Slint 是原型失败时优先重新评估的备选，不会自动切换或引入。
+```powershell
+./checks/Verify.ps1
+```
 
-## 提交主聊天的一次性确认项
+报告及日志在忽略的 `rust/artifacts/checks/<run-id>/`，不进 Git。`-SmokeOnly` 只验证已有 Release，不代表重编译过。模块审计如实记录本机输入法注入：直接导入检查与所有已加载 DLL 的来源是两种证据，不能把后者出现外部 DLL 的情况说成“全是系统 DLL”。内嵌第三方通知可从卡内按钮或 `TodoRust.exe --licenses` 查看。
 
-1. **是否批准上述原生路线及必要依赖进入原型？** 推荐批准 `windows`、`serde`（含 derive 的构建期依赖）、`serde_json` 及其经审核的最小传递依赖；准确稳定版本、功能集合和许可证清单在下载/构建前记录并锁定。Windows 系统 SQLite 用狭窄 FFI 封装，不捆绑另一份 SQLite。新增框架或关键依赖再确认。
-2. **是否采用独立数据库，并把旧格式兼容限定为显式单向导入？** 推荐 Rust 默认 `%LOCALAPPDATA%/Todo-Tool-Rust/todo.db`，保留读取 C# `state/cards` 快照的能力，先只用合成数据证明；将来用户另行授权后，从用户提供的副本导入一次，绝不自动读取或与 C# 共写真实库。不承诺 Rust 新库可直接交回 C#。
-3. **是否按“先验证完整高风险原型，再定体积门槛”推进？** 推荐不将 10 MiB 写为硬性要求；以原型实际大小、运行依赖和视觉/输入验证结果决定是否继续完整移植。若存在必须遵守的硬上限，应在原型前告知，避免投入后改变架构。
+## 模块与阅读顺序
 
-默认假设一并确认：保留 [BASELINE.md](BASELINE.md) 的现有功能与细节；不要求跨平台、云服务或双向数据同步；允许系统 API 不可用时按现版原则回退实色；使用系统字体。若高风险原型不能达到 IME、透明外观或无障碍门槛，回主聊天说明证据与选项后再决定，不自行删功能。
+- `src/domain.rs`：原型快照、任务/草稿、fake 时钟驱动提醒；本地日期 UI 与实际提醒调度尚未接入。
+- `src/store.rs`：UTF-16、connection/statement 生命周期、原子替换、损坏拒绝与 SQLite 错误。
+- `src/platform.rs` / `input.rs`：Win32 消息队列、DPI、原生输入 subclass、IME 防重与回调异常边界。应用状态只归主消息循环持有，不在 HWND user data 放可变 Rust 指针。
+- `src/app.rs` / `render.rs` / `menu.rs`：卡片/抽屉状态、窗口与 GDI/COM 资源、D2D/DWrite、原生菜单和独立图标。
+- `src/docking.rs` / `smoke.rs`：纯布局/时序、真实 HWND 程序驱动检查和跨进程报告。
 
-## 当前阶段验证与限制
-
-已只读核对当前与旧稳定 worktree 的 HEAD、Git 状态、23 份相关源码/配置/文档，以及旧 EXE 大小和 SHA256；仅行尾存在差异的文件在归一化后内容一致。已检测 Rust、MSVC、SDK 文件；未编译链接 Rust、启动 Todo、读取真实数据库或触发通知。本阶段只检查文档引用、修改边界及 `git diff --check`，不重跑 C# 构建/GUI 测试。详细证据及原型必须补足的验证见后两份文档。
+[DECISIONS.md](DECISIONS.md) 记录批准结论；[BASELINE.md](BASELINE.md) 是完整 C# 行为对照；[PLAN.md](PLAN.md) 是 P1-A–F 和后续阶段门槛；[RESEARCH.md](RESEARCH.md) 保留候选比较；[DEPENDENCIES.md](DEPENDENCIES.md) 记录最终依赖；[HANDOFF.md](HANDOFF.md) 是当前状态。根 README 和 V6 仍描述 C#，不能把其旧测试数当作 Rust 结果。
