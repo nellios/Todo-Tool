@@ -6,7 +6,11 @@
 
 GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windows EXE](https://github.com/nellios/Todo-Tool/actions/workflows/dotnet-desktop.yml) 页面点击 **Run workflow**。登录 GitHub，打开成功的运行记录，在 **Artifacts** 下载 `Todo.exe`。这个 Windows 11 x64 单文件版本自带 .NET 桌面运行时，可直接双击运行。
 
-在 Windows 11 x64 上双击 `bin\V61Win11Tray\Release\Todo.exe`。此隔离目录包含 EXE、DLL、deps.json 和 runtimeconfig.json，必须保留在同一目录。应用依赖 .NET Windows Desktop Runtime 9 或兼容的更高主版本，运行时策略为 LatestMajor。本机构建环境为 SDK 9.0.308，已装桌面运行时 9.0.11 和 10.0.10。
+本地单文件交付为 `artifacts\single-file\win-x64\Todo.exe`，适用于 Windows 11 x64。只需这个 EXE，无需旁放 DLL、配置文件或另装 .NET；本次包内为 .NET 9.0.11。已认可的 Win11 风格菜单和其他功能保持不变。此产物只在本地构建，未发布到 GitHub。
+
+首次运行可能将 WPF 等原生运行库解包到 `%TEMP%\.net\Todo\<bundle-id>\`，后续可复用缓存；这不是安装系统运行时。应用数据仍在 `%LOCALAPPDATA%\Todo-Tool\todo.db`，卡片设置与数据库格式不变，数据不会内嵌到 EXE。
+
+开发构建 `bin\V61Win11Tray\Release\Todo.exe` 仍需同目录的 DLL、deps.json、runtimeconfig.json 及已安装的 .NET 桌面运行时；它与上述自包含交付不同。本机 SDK 为 9.0.308，发布未升级 SDK 或目标框架。
 
 首次启动显示一张空卡片。每个登录会话只运行一个实例。找不到卡片时双击通知区域的蓝色勾选图标，或右键选择“显示全部”。右键菜单还可隐藏全部、新建卡片、打开最近活动卡片的设置和退出。隐藏期间继续处理提醒。登录启动默认关闭，在卡片设置中显式更改并保存后生效，作用于当前用户。
 
@@ -31,11 +35,36 @@ dotnet build Todo.csproj -c Release -p:BaseIntermediateOutputPath=obj/V61Win11Tr
 
 正式入口在 Desktop.cs。CardWindow.xaml 与 CardWindow.xaml.cs 管理主界面，Drawer.cs 管理抽屉，TrayMenu.cs 使用 WinForms ContextMenuStrip、局部 renderer 和自动首选尺寸实现 Win11 风格托盘菜单。Models.cs 与 Store.cs 负责数据及持久化，Docking.cs、DockLayout.cs、EdgeTab.cs 与 Native.cs 负责桌面层级和贴边。
 
+## 单文件发布与验证
+
+使用现有 SDK 9.0.308 和官方 runtime packs，在 PowerShell 7 中运行。`Properties/PublishProfiles/SingleFile.pubxml` 固定 win-x64、自包含、single-file、原生库自解包和压缩，关闭 Trim、AOT 与调试符号；沿用现有 CI 发布方式，不引入第三方依赖。缺少构建组件时从官方 NuGet 源还原，不安装系统运行时。
+
+~~~powershell
+dotnet publish Todo.csproj -p:PublishProfile=SingleFile -c Release -r win-x64 --self-contained true -p:BaseIntermediateOutputPath=obj/SingleFile/ -p:OutputPath=bin/SingleFile/Release/ -p:RestoreSources=https://api.nuget.org/v3/index.json -p:NuGetAudit=false --nologo
+./checks/Verify-SingleFile.ps1
+~~~
+
+本次发布对应的既有回归使用同一次编译输出，不引用此前菜单版本的 DLL：
+
+~~~powershell
+dotnet run --project checks/WpfLoad/WpfLoad.csproj -c Release -p:TodoOutput=../../bin/SingleFile/Release -p:BaseIntermediateOutputPath=obj/SingleFile/ -p:OutputPath=bin/SingleFile/Release/ -p:RestoreSources=. -p:NuGetAudit=false
+dotnet run --project checks/DockCheck.csproj -c Release -p:BaseIntermediateOutputPath=obj/SingleFile/ -p:OutputPath=bin/SingleFile/Release/ -p:RestoreSources=. -p:NuGetAudit=false
+git diff --check
+~~~
+
+发布目录应只有非空 `Todo.exe`。本次文件为 74,349,317 字节（70.91 MiB）；验证报告 `artifacts/single-file-checks/<run-id>/verification.json` 记录绝对路径、字节数、SHA256 和两次进程证据。二进制、解包缓存和验证产物均不进入 Git。发布参数、源提交及 runtime pack 版本变化会改变文件哈希，应以对应产物报告为准。
+
+验证脚本只将最终 EXE 复制到全新 `app` 目录，以独立空 `work` 目录运行。内部 `--bundle-smoke <GUID-N> write/read` 入口只接受有效 GUID 和固定阶段，拒绝复用已有写入目录，数据固定在 `%TEMP%\Todo-BundleSmoke-<GUID>\smoke.db`。它使用独立互斥体，不进入正常用户数据目录，不显示通知区域图标、不启动提醒时钟，保存失败也不弹真实通知。实际运行 Desktop 的 WPF 启动/保存/退出路径，加载卡片和真实 WinForms 菜单（fake actions），正常退出后再次启动，核对任务、星标和草稿持久化。非法 GUID 返回 2，不会回落到正式启动。普通双击不启用此入口，正式互斥体、托盘和数据路径不变。
+
+最终 EXE 的写入、正常退出、重启读取和非法参数检查已通过；WpfLoad 使用本次发布编译的 DLL 回归 749 项，DockCheck 576 组布局及 22 项功能检查通过，`git diff --check` 通过。首轮检测曾误要求独立 `coreclr.dll`，实际 .NET 9 single-file host 将运行时内置于 EXE；修正后用 host trace 的 Single-File、自包含配置、internal fxr/hostpolicy、空外部 CoreCLR 路径，以及自身进程模块共同核对，WPF 原生库从指定 bundle 解包目录加载。SQLite 使用 Windows 11 自带的 `System32\winsqlite3.dll`，不是需要旁放的依赖。
+
+`DOTNET_ROOT`、`DOTNET_ROOT_X64` 指向新建空目录，关闭 multilevel lookup，仅作辅助隔离；自包含结论依据最终 EXE 的 host trace 和模块证据，不声称已在卸载 .NET 的干净机器测试。未以无参数正式入口操作用户真实数据库或真实通知，物理输入、真实托盘和实体跨屏边界沿用后文说明。
+
 ## 验证与交接
 
 ### V6.1 当前结果
 
-Release 输出为 `bin/V61Win11Tray/Release/Todo.exe`，使用新的编译与输出目录，保留此前各版输出和用户进程。本次基于 `21d1b56` 按新要求实现 Win11 风格菜单，未恢复旧版固定布局。保留 `7d8a614` 的不透明度 Slider，以及 `f90e726` 已认可的右侧垂直滚动条、日期语义和 176 × 112 DIP 时间滚轴，未修改原项目或旧 worktree。
+当前自包含交付为 `artifacts/single-file/win-x64/Todo.exe`，打包基于用户已认可的 `a89edd7`，不改变界面或业务行为。此前菜单开发构建保留在 `bin/V61Win11Tray/Release/Todo.exe`；菜单基于 `21d1b56` 实现，未恢复旧版固定布局。保留 `7d8a614` 的不透明度 Slider，以及 `f90e726` 已认可的右侧垂直滚动条、日期语义和 176 × 112 DIP 时间滚轴，未修改原项目或旧 worktree。
 
 隔离分支从 `4aeaff01ca00b4502db37a0c83b5455ede817f58` 开始，先逐文件校验并继承原工作区未提交的 V6.1，单独保存在 `31d82d1`。该继承提交包含原有 11 个修改文件及 `checks/WpfLoad/` 的两份源码；它是既有功能基线，不计作本次日期时间修复。修复涉及 `CardWindow.xaml`、`CardWindow.xaml.cs`、`Drawer.cs`、`checks/WpfLoad/Program.cs`、`checks/WpfLoad/WpfLoad.csproj` 及本文件和 `V6.md`。原目录源码哈希再次核对未变。集成时须保留这份基线，不能把修复单独套在旧 HEAD 上。
 

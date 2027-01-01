@@ -7,6 +7,6 @@
     <Nullable>enable</Nullable>
     <RollForward>LatestMajor</RollForward>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <DefaultItemExcludes>$(DefaultItemExcludes);checks/**;bin/**;obj/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);checks/**;bin/**;obj/**;artifacts/**</DefaultItemExcludes>
   </PropertyGroup>
 </Project>

@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 
 namespace Todo;
 
-internal sealed class Desktop : Application
+internal sealed partial class Desktop : Application
 {
     private readonly Store store;
     private readonly List<Card> cards;
@@ -21,17 +21,19 @@ internal sealed class Desktop : Application
     private int ticks;
     private long nextAlert;
     private CardWindow? recent;
+    private bool isolatedSmoke;
     internal bool Exiting { get; private set; }
     internal bool MenuOpen => menu.Visible || overflowTabs.Any(tab => tab.MenuOpen);
 
     [STAThread]
-    public static int Main()
+    public static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
         {
             MessageBox.Show("请在 Windows 11 上运行 Todo。", "Todo");
             return 1;
         }
+        if (args.Length > 0 && args[0] == "--bundle-smoke") return RunBundleSmoke(args);
         using var single = new Mutex(true, @"Local\TodoTool.Desktop.V6", out bool first);
         if (!first) return 0;
         try
@@ -71,16 +73,19 @@ internal sealed class Desktop : Application
     protected override void OnStartup(StartupEventArgs args)
     {
         base.OnStartup(args);
-        tray.Icon = TrayIcon();
-        tray.Text = "Todo · 桌面待办";
-        tray.ContextMenuStrip = menu;
-        tray.DoubleClick += (_, _) => ShowAll();
-        tray.Visible = true;
+        if (!isolatedSmoke)
+        {
+            tray.Icon = TrayIcon();
+            tray.Text = "Todo · 桌面待办";
+            tray.ContextMenuStrip = menu;
+            tray.DoubleClick += (_, _) => ShowAll();
+            tray.Visible = true;
+        }
         foreach (var card in cards) Create(card);
         Arrange();
         ShowAll();
         Save();
-        clock.Start();
+        if (!isolatedSmoke) clock.Start();
     }
 
     private static Drawing.Icon TrayIcon()
@@ -202,7 +207,7 @@ internal sealed class Desktop : Application
         catch (IOException)
         {
             tray.Text = "Todo · 保存失败，将自动重试";
-            if (!saveFailed) tray.ShowBalloonTip(5000, "Todo · 保存失败", "请检查本地存储空间，稍后将自动重试。", Forms.ToolTipIcon.Warning);
+            if (!saveFailed && !isolatedSmoke) tray.ShowBalloonTip(5000, "Todo · 保存失败", "请检查本地存储空间，稍后将自动重试。", Forms.ToolTipIcon.Warning);
             saveFailed = true;
             return false;
         }
