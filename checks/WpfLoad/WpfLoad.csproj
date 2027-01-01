@@ -6,7 +6,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <RollForward>LatestMajor</RollForward>
-    <TodoOutput Condition="'$(TodoOutput)' == ''">../../bin/V61Compact/Release</TodoOutput>
+    <TodoOutput Condition="'$(TodoOutput)' == ''">../../bin/V61ScrollBar/Release</TodoOutput>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Todo">

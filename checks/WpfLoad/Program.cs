@@ -116,6 +116,7 @@ internal static class WpfLoad
                 timeWheelPopup.IsOpen = false;
                 VerifyDateTime(taskWindow, cards[1], desktop.Dispatcher, testDirectory);
                 VerifyOptionalDate(taskWindow, cards[1], desktop.Dispatcher, store);
+                VerifyContentScrolling(taskWindow, cards[1], desktop.Dispatcher, testDirectory);
 
                 Invoke(taskWindow, "Cancel", taskWindow, new RoutedEventArgs());
                 Invoke(emptyWindow, "Settings", true);
@@ -260,7 +261,7 @@ internal static class WpfLoad
             time.Text = "07:43";
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain(dispatcher, window);
-            Verify(popup.IsOpen && popup.Child.RenderSize == new Size(156, 100), "button opens smaller three-row wheel");
+            Verify(popup.IsOpen && popup.Child.RenderSize == new Size(176, 112), "button opens restored three-row wheel");
             Verify(Math.Abs(hours.ActualWidth - minutes.ActualWidth) < .1, "wheel columns have equal widths");
             Wait(dispatcher, 180);
             var scroll = FindVisual<ScrollViewer>(minutes)!;
@@ -437,6 +438,104 @@ internal static class WpfLoad
         Verify(Invoke(window, "ReadTask", afterTypedCancel) is true && afterTypedCancel.Due == existing.Due &&
             date.SelectedDate == new DateTime(2030, 6, 7) && existing.Due == new DateTime(2030, 6, 7, 11, 23, 0),
             "canceling typed date keeps existing deadline unchanged");
+    }
+
+    private static void VerifyContentScrolling(Window window, Card card, Dispatcher dispatcher, string directory)
+    {
+        var savedItems = card.Items.ToList();
+        double savedHeight = window.Height;
+        int savedTheme = card.Theme;
+        var list = Control<ScrollViewer>(window, "ListScroll");
+        var form = Control<ScrollViewer>(window, "FormScroll");
+        foreach (int theme in new[] { 1, 2 })
+        {
+            Invoke(window, "Cancel", window, new RoutedEventArgs());
+            card.Theme = theme;
+            card.Items = Enumerable.Range(1, 80).Select(index => new Entry { Name = $"长列表合成待办 {index:D2}" }).ToList();
+            window.Height = savedHeight;
+            Invoke(window, "ApplyTheme", true);
+            Drain(dispatcher, window);
+            VerifyScrollViewer(window, list, dispatcher, $"list theme {theme}");
+            Render(window, Path.Combine(directory, $"scroll-list-theme-{theme}.png"));
+            card.Items.Clear();
+            Invoke(window, "RenderItems");
+            Drain(dispatcher, window);
+            Verify(list.ComputedVerticalScrollBarVisibility == Visibility.Collapsed &&
+                Math.Abs(((ScrollContentPresenter)list.Template.FindName("PART_ScrollContentPresenter", list)).ActualWidth - list.ActualWidth) < 1,
+                "short task list hides scrollbar and reclaims its content width");
+            window.Height = 320;
+            Invoke(window, "Settings", true);
+            Wait(dispatcher, 240);
+            Drain(dispatcher, window);
+            VerifyScrollViewer(window, form, dispatcher, $"settings theme {theme}");
+            Render(window, Path.Combine(directory, $"scroll-settings-theme-{theme}.png"));
+            object settingsContent = form.Content;
+            form.Content = new TextBlock { Text = "短设置内容" };
+            Drain(dispatcher, window);
+            Verify(form.ComputedVerticalScrollBarVisibility == Visibility.Collapsed &&
+                Math.Abs(((ScrollContentPresenter)form.Template.FindName("PART_ScrollContentPresenter", form)).ActualWidth - form.ActualWidth) < 1,
+                "short drawer content hides scrollbar and reclaims its content width");
+            form.Content = settingsContent;
+        }
+        Invoke(window, "Cancel", window, new RoutedEventArgs());
+        card.Items = savedItems;
+        card.Theme = savedTheme;
+        window.Height = savedHeight;
+        Invoke(window, "ApplyTheme", true);
+        Console.WriteLine("Content scrolling checked with real WPF layout and programmatic wheel/key/drag events; physical hover/drag not tested.");
+    }
+
+    private static void VerifyScrollViewer(Window window, ScrollViewer viewer, Dispatcher dispatcher, string label)
+    {
+        var bar = (ScrollBar)viewer.Template.FindName("PART_VerticalScrollBar", viewer);
+        var presenter = (ScrollContentPresenter)viewer.Template.FindName("PART_ScrollContentPresenter", viewer);
+        var track = (Track)bar.Template.FindName("PART_Track", bar);
+        var rail = (Border)bar.Template.FindName("Rail", bar);
+        var grip = (Border)track.Thumb.Template.FindName("Grip", track.Thumb);
+        Verify(ReferenceEquals(viewer.Style, window.Resources["ContentScrollViewer"]) &&
+            ReferenceEquals(bar.Style, window.Resources["ContentScrollBar"]), $"{label}: actual viewer and scrollbar use scoped templates");
+        Verify(viewer.ScrollableHeight > 0 && bar.IsVisible && viewer.ComputedVerticalScrollBarVisibility == Visibility.Visible,
+            $"{label}: real overflowing content displays vertical scrollbar");
+        Console.WriteLine($"{label}: bar={bar.ActualWidth:F1}, thumb-hit={track.Thumb.ActualWidth:F1}, viewer={viewer.ActualWidth:F1}, presenter={presenter.ActualWidth:F1}");
+        Verify(Math.Abs(bar.ActualWidth - 12) < .1 && Math.Abs(track.Thumb.ActualWidth - 12) < .1 &&
+            Math.Abs(viewer.ActualWidth - presenter.ActualWidth - 12) < 1, $"{label}: full 12 DIP hit area uses only 12 DIP content width");
+        double expectedWidth = bar.IsMouseOver ? 6 : 4;
+        Verify(Math.Abs(rail.ActualWidth - expectedWidth) < .81 && Math.Abs(grip.ActualWidth - expectedWidth) < .81 &&
+            ((SolidColorBrush)grip.Background).Color == ((SolidColorBrush)window.Resources["Muted"]).Color &&
+            ((SolidColorBrush)rail.Background).Color == ((SolidColorBrush)window.Resources["Line"]).Color,
+            $"{label}: visible rail/thumb widths and current theme resources resolve in actual visuals");
+        Verify(track.Thumb.Template.Triggers.OfType<DataTrigger>().Any(trigger => trigger.Setters.OfType<Setter>()
+                .Any(setter => setter.TargetName == "Grip" && setter.Property == FrameworkElement.WidthProperty && Equals(setter.Value, 6d))) &&
+            bar.Template.Triggers.OfType<Trigger>().Any(trigger => trigger.Property == UIElement.IsMouseOverProperty &&
+                trigger.Setters.OfType<Setter>().Any(setter => setter.TargetName == "Rail" && Equals(setter.Value, 6d))),
+            $"{label}: applied templates declare 6 DIP hover expansion");
+        Console.WriteLine($"{label}: hit={bar.ActualWidth:F1}, rail={rail.ActualWidth:F1}, thumb={grip.ActualWidth:F1} DIP");
+        viewer.ScrollToTop();
+        Drain(dispatcher, window);
+        viewer.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = Mouse.MouseWheelEvent });
+        Drain(dispatcher, window);
+        Verify(viewer.VerticalOffset > 0, $"{label}: routed mouse wheel scrolls content");
+        viewer.ScrollToTop();
+        Drain(dispatcher, window);
+        viewer.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), Environment.TickCount, Key.PageDown)
+            { RoutedEvent = Keyboard.KeyDownEvent });
+        Drain(dispatcher, window);
+        Verify(viewer.VerticalOffset > 0, $"{label}: routed PageDown key scrolls content");
+        viewer.ScrollToTop();
+        Drain(dispatcher, window);
+        track.Thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        track.Thumb.RaiseEvent(new DragDeltaEventArgs(0, 24) { RoutedEvent = Thumb.DragDeltaEvent });
+        track.Thumb.RaiseEvent(new DragCompletedEventArgs(0, 24, false) { RoutedEvent = Thumb.DragCompletedEvent });
+        Drain(dispatcher, window);
+        Verify(viewer.VerticalOffset > 0, $"{label}: routed thumb drag updates viewer offset");
+        viewer.ScrollToTop();
+        Drain(dispatcher, window);
+        ScrollBar.PageDownCommand.Execute(null, bar);
+        Drain(dispatcher, window);
+        Verify(viewer.VerticalOffset > 0, $"{label}: scrollbar paging command reaches viewer");
+        viewer.ScrollToBottom();
+        Drain(dispatcher, window);
+        Verify(Math.Abs(viewer.VerticalOffset - viewer.ScrollableHeight) < 1, $"{label}: content end remains reachable");
     }
 
     private static IEnumerable<T> Visuals<T>(DependencyObject root) where T : DependencyObject
