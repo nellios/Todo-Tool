@@ -12,7 +12,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Todo;
 
-internal static class WpfLoad
+internal static partial class WpfLoad
 {
     private static int checks;
     private static int exitCode = -1;
@@ -117,6 +117,7 @@ internal static class WpfLoad
                 VerifyDateTime(taskWindow, cards[1], desktop.Dispatcher, testDirectory);
                 VerifyOptionalDate(taskWindow, cards[1], desktop.Dispatcher, store);
                 VerifyContentScrolling(taskWindow, cards[1], desktop.Dispatcher, testDirectory);
+                VerifyVisualPolish(taskWindow, cards[1], desktop.Dispatcher, store, testDirectory);
 
                 Invoke(taskWindow, "Cancel", taskWindow, new RoutedEventArgs());
                 Invoke(emptyWindow, "Settings", true);

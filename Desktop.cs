@@ -13,7 +13,7 @@ internal sealed class Desktop : Application
     private readonly List<CardWindow> windows = [];
     private readonly List<OverflowTab> overflowTabs = [];
     private readonly Forms.NotifyIcon tray = new();
-    private readonly Forms.ContextMenuStrip menu = new();
+    private readonly TrayMenu menu;
     private readonly DispatcherTimer saveDelay = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly DispatcherTimer layoutDelay = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -52,6 +52,7 @@ internal sealed class Desktop : Application
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         store = database;
         cards = store.Load();
+        menu = new TrayMenu(ShowAll, HideAll, () => OpenSettings(true), () => OpenSettings(false), Quit);
         saveDelay.Tick += (_, _) => Save();
         layoutDelay.Tick += (_, _) =>
         {
@@ -72,13 +73,6 @@ internal sealed class Desktop : Application
         base.OnStartup(args);
         tray.Icon = TrayIcon();
         tray.Text = "Todo · 桌面待办";
-        menu.Items.Add("显示全部", null, (_, _) => ShowAll());
-        menu.Items.Add("隐藏全部", null, (_, _) => HideAll());
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("新建卡片", null, (_, _) => OpenSettings(true));
-        menu.Items.Add("卡片设置", null, (_, _) => OpenSettings(false));
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("退出", null, (_, _) => Quit());
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => ShowAll();
         tray.Visible = true;

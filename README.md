@@ -6,7 +6,7 @@
 
 GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windows EXE](https://github.com/nellios/Todo-Tool/actions/workflows/dotnet-desktop.yml) 页面点击 **Run workflow**。登录 GitHub，打开成功的运行记录，在 **Artifacts** 下载 `Todo.exe`。这个 Windows 11 x64 单文件版本自带 .NET 桌面运行时，可直接双击运行。
 
-在 Windows 11 x64 上双击 `bin\V61ScrollBar\Release\Todo.exe`。此隔离目录包含 EXE、DLL、deps.json 和 runtimeconfig.json。应用依赖 .NET Windows Desktop Runtime 9 或兼容的更高主版本，运行时策略为 LatestMajor。本机构建环境为 SDK 9.0.308，已装桌面运行时 9.0.11 和 10.0.10。
+在 Windows 11 x64 上双击 `bin\V61Polish\Release\Todo.exe`。此隔离目录包含 EXE、DLL、deps.json 和 runtimeconfig.json。应用依赖 .NET Windows Desktop Runtime 9 或兼容的更高主版本，运行时策略为 LatestMajor。本机构建环境为 SDK 9.0.308，已装桌面运行时 9.0.11 和 10.0.10。
 
 首次启动显示一张空卡片。每个登录会话只运行一个实例。找不到卡片时双击通知区域的蓝色勾选图标，或右键选择“显示全部”。右键菜单还可隐藏全部、新建卡片、打开最近活动卡片的设置和退出。隐藏期间继续处理提醒。登录启动默认关闭，在卡片设置中显式更改并保存后生效，作用于当前用户。
 
@@ -26,16 +26,16 @@ GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windo
 在项目根目录运行以下 PowerShell 命令。项目使用本机 SDK 和框架引用。
 
 ~~~powershell
-dotnet build Todo.csproj -c Release -p:BaseIntermediateOutputPath=obj/V61ScrollBar/ -p:OutputPath=bin/V61ScrollBar/Release/ -p:RestoreSources=. -p:NuGetAudit=false --nologo
+dotnet build Todo.csproj -c Release -p:BaseIntermediateOutputPath=obj/V61Polish/ -p:OutputPath=bin/V61Polish/Release/ -p:RestoreSources=. -p:NuGetAudit=false --nologo
 ~~~
 
-正式入口在 Desktop.cs。CardWindow.xaml 与 CardWindow.xaml.cs 管理主界面，Drawer.cs 管理抽屉，Models.cs 与 Store.cs 负责数据及持久化，Docking.cs、DockLayout.cs、EdgeTab.cs 与 Native.cs 负责桌面层级和贴边。
+正式入口在 Desktop.cs。CardWindow.xaml 与 CardWindow.xaml.cs 管理主界面，Drawer.cs 管理抽屉，TrayMenu.cs 用 WinForms ContextMenuStrip 和 renderer 管理托盘菜单外观。Models.cs 与 Store.cs 负责数据及持久化，Docking.cs、DockLayout.cs、EdgeTab.cs 与 Native.cs 负责桌面层级和贴边。
 
 ## 验证与交接
 
 ### V6.1 当前结果
 
-Release 输出为 `bin/V61ScrollBar/Release/Todo.exe`，使用新的编译与输出目录，保留原有 `bin/V61Date/Release/Todo.exe`、`bin/V61DateFix/Release/Todo.exe`、`bin/V61Compact/Release/Todo.exe` 和用户进程。内容滚动条修正基于 `1f877d8` 追加，只恢复其中误缩的时间滚轴尺寸，保留可选日期及清空取消截止/提醒的改动，未修改原项目工作区。
+Release 输出为 `bin/V61Polish/Release/Todo.exe`，使用新的编译与输出目录，保留此前各版输出和用户进程。滑块与托盘菜单美化基于 `f90e726` 追加；已认可的右侧垂直滚动条、日期语义和时间滚轴不变，未修改原项目工作区。
 
 隔离分支从 `4aeaff01ca00b4502db37a0c83b5455ede817f58` 开始，先逐文件校验并继承原工作区未提交的 V6.1，单独保存在 `31d82d1`。该继承提交包含原有 11 个修改文件及 `checks/WpfLoad/` 的两份源码；它是既有功能基线，不计作本次日期时间修复。修复涉及 `CardWindow.xaml`、`CardWindow.xaml.cs`、`Drawer.cs`、`checks/WpfLoad/Program.cs`、`checks/WpfLoad/WpfLoad.csproj` 及本文件和 `V6.md`。原目录源码哈希再次核对未变。集成时须保留这份基线，不能把修复单独套在旧 HEAD 上。
 
@@ -53,7 +53,13 @@ dotnet run --project checks/WpfLoad/WpfLoad.csproj -c Release -p:RestoreSources=
 
 实测通过 166 项 STA WPF 模板、属性和程序触发路由事件检查。原 122 项日期、日历、时间滚轴、可选日期保存/取消及临时 SQLite 检查继续通过，时间弹层按恢复后的尺寸断言。新增 44 项内容滚动检查，使用 80 条合成待办和真实设置表单，在浅深主题下核对两处实际生效的模板、可见轨道/滑块 4 DIP、完整命中区域及内容占位 12 DIP、主题资源、无溢出隐藏、滚轮、PageDown、滑块拖动路由事件、翻页命令及滚到底部。悬停扩大为 6 DIP 只核对模板触发器配置，未模拟物理悬停。125% 缩放下小时与分钟选中项实测中心均为 45.6 DIP，窗口中心为 45.2 DIP；浅深主题下的时间弹层四角边界及保存/预览无遮挡检查继续通过。另生成两主题长列表、长设置、抽屉、日历和滚轴的实际 WPF 渲染图并检查。
 
-上述宿主只构造 Desktop 并运行 Dispatcher，不调用正式 Main 或 Application.Run，因此不执行托盘初始化或提醒时钟。数据仅写入随机临时 SQLite。模板加载、属性、焦点遍历和程序触发事件不等同于真实鼠标键盘操作。本会话未提供 Kettu `computer_*` 工具，内容滚动条的物理悬停/拖动/滚轮/键盘手感、真实点击时间框/时钟、点击外部关闭及原生弹层自动关闭后按钮是否重开、物理 Tab/输入/Esc、鼠标捕获与吸附手感、多实体屏幕 DPI 切换仍未实测。
+不透明度使用局部 WPF Slider 模板：4 DIP 细轨道、强调色进度、16 DIP 圆形滑块和 24 × 30 DIP 透明拖动区域，悬停放大、键盘焦点环可见。百分比占固定 42 DIP 宽、使用等宽数字对齐，随值实时更新；仍在保存设置时应用并持久化卡片不透明度，取消不改原值。
+
+托盘继续只创建一个 NotifyIcon，原有五个命令和两条分隔线不变。TrayMenu 继承 ContextMenuStrip，局部 renderer 处理浅深背景、圆角悬停行、分隔线和禁用文字；菜单不属于某张卡片，打开时使用与 Native.Dark 相同的系统应用主题。行高至少 34 DIP，字号 10 pt，打开时按实际 DPI 更新行宽/内边距并约束到当前显示器工作区。外部点击、Esc、键盘导航和命令分发保留 WinForms 原生机制。Windows 11 DWM 圆角和原生阴影为尽力启用，实际受系统及 ToolStrip 窗口支持限制；未使用自定义区域裁切或替换托盘架构，不能保证所有系统都有同样的外轮廓圆角和阴影。
+
+本轮 Release 0 警告、0 错误，DockCheck 576 组布局及 22 项功能检查通过；WpfLoad 总计 272 项检查通过，其中新增 106 项覆盖滑块浅深主题下最小/中间/最大位置、填充与实际 Thumb 坐标、固定百分比、焦点、程序箭头键/轨道命令/拖动/边界、取消及临时 SQLite 保存。滑块另以 96/144/192 DPI 栅格化渲染；这不是实体屏幕 DPI 切换测试。真实 WinForms 菜单在本机 120 DPI 下打开，覆盖浅深主题和工作区四角边界、完整行宽、防裁切、选中背景、禁用状态、Esc、键盘上下/Enter、每个命令只执行一次及执行后关闭；命令全部连接隔离 fake action，不执行真实显示、隐藏或退出。使用跳过启动项读取的合成设置宿主验证保存。已查看浅深主题滑块、完整设置页及实际打开的菜单渲染图。最终构建与检查共 17.71 秒。
+
+上述宿主只构造 Desktop 并运行 Dispatcher，不调用正式 Main 或 Application.Run，因此不执行托盘初始化或提醒时钟。数据仅写入随机临时 SQLite；菜单宿主只打开独立 fake 菜单，不在通知区域添加图标。模板加载、属性、焦点遍历和程序触发事件不等同于真实鼠标键盘操作。本会话未提供 Kettu `computer_*` 工具，新滑块的物理拖动/键盘手感、系统托盘及隐藏图标面板中的真实右键/外部点击关闭/焦点回归、原生外轮廓圆角和阴影观感、多实体屏幕 DPI 切换仍未实测。之前内容滚动条、时间框、日历的物理交互边界仍待验收。
 
 在项目根目录运行贴边布局回归。检查程序直接编译布局源码，使用合成卡片和模拟工作区，覆盖左、右、上三边，100%、125%、150%、200% 缩放，稀疏、容量临界值、30 和 80 张卡片。检查最小命中尺寸、边界、间距、分层、逐卡归属和缩减后的恢复。
 

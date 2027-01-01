@@ -492,6 +492,52 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="OpacitySlider" TargetType="Slider">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" VerticalAlignment="Center"
+                                   Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+                                   Value="{TemplateBinding Value}" Orientation="Horizontal">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                                        <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Height="4" CornerRadius="2" Background="{DynamicResource Tone}"/></ControlTemplate></RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="24" Height="30">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Grid Background="Transparent">
+                                                    <Border x:Name="FocusRing" Width="24" Height="24" CornerRadius="12" BorderThickness="1" BorderBrush="{DynamicResource Tone}" Opacity=".55" Visibility="Collapsed"/>
+                                                    <Border x:Name="Handle" Width="16" Height="16" CornerRadius="8" Background="{DynamicResource Sheet}" BorderBrush="{DynamicResource Tone}" BorderThickness="2">
+                                                        <Border Width="6" Height="6" CornerRadius="3" Background="{DynamicResource Tone}"/>
+                                                    </Border>
+                                                </Grid>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Handle" Property="Width" Value="18"/><Setter TargetName="Handle" Property="Height" Value="18"/></Trigger>
+                                                    <Trigger Property="IsDragging" Value="True"><Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/></Trigger>
+                                                    <DataTrigger Binding="{Binding IsKeyboardFocused,RelativeSource={RelativeSource AncestorType=Slider}}" Value="True"><Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/></DataTrigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                                        <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Height="4" CornerRadius="2" Background="{DynamicResource Line}"/></ControlTemplate></RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                        <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".5"/></Trigger></ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="Label" TargetType="TextBlock">
             <Setter Property="Width" Value="80"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
@@ -675,8 +721,9 @@
                                 <DockPanel Margin="0,8,0,0"><TextBlock Style="{StaticResource Label}" Text="强调色"/><ComboBox x:Name="Tones"/></DockPanel>
                                 <DockPanel Margin="0,8,0,0"><TextBlock Style="{StaticResource Label}" Text="吸边样式"/><ComboBox x:Name="EdgeStyle" IsEnabled="{Binding ElementName=AutoFold,Path=IsChecked}"/></DockPanel>
                                 <DockPanel Margin="0,10,0,4"><TextBlock Style="{StaticResource Label}" Text="不透明度"/>
-                                    <TextBlock DockPanel.Dock="Right" Width="42" TextAlignment="Right" Text="{Binding ElementName=Alpha,Path=Value,StringFormat={}{0:0}%}"/>
-                                    <Slider x:Name="Alpha" Minimum="40" Maximum="98" IsSnapToTickEnabled="True"/>
+                                    <TextBlock x:Name="AlphaPercent" DockPanel.Dock="Right" Width="42" Margin="8,0,0,0" VerticalAlignment="Center"
+                                               TextAlignment="Right" Typography.NumeralAlignment="Tabular" Text="{Binding ElementName=Alpha,Path=Value,StringFormat={}{0:0}%}"/>
+                                    <Slider x:Name="Alpha" Style="{StaticResource OpacitySlider}" Minimum="40" Maximum="98" IsSnapToTickEnabled="True" AutomationProperties.Name="不透明度"/>
                                 </DockPanel>
                                 <CheckBox x:Name="AutoFold" Content="贴边后自动隐藏"/>
                                 <CheckBox x:Name="ProgressToggle" Content="贴边显示进度" IsEnabled="{Binding ElementName=AutoFold,Path=IsChecked}"/>
