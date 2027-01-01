@@ -64,14 +64,6 @@ internal static class Native
         return DwmSetWindowAttribute(handle, 38, ref material, 4) == 0 && effects;
     }
 
-    internal static void StyleMenu(nint handle, bool dark)
-    {
-        int mode = dark ? 1 : 0;
-        int round = 2;
-        DwmSetWindowAttribute(handle, 20, ref mode, 4);
-        DwmSetWindowAttribute(handle, 33, ref round, 4);
-    }
-
     [StructLayout(LayoutKind.Sequential)]
     internal struct Bounds
     {

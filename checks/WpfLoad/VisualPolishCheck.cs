@@ -108,50 +108,64 @@ internal static partial class WpfLoad
 
     private static void VerifyTrayMenu(Window window, Dispatcher dispatcher, string directory)
     {
-        bool dark = false;
         var counts = new int[5];
         var menuType = typeof(Card).Assembly.GetType("Todo.TrayMenu", true)!;
         using var menu = (Forms.ContextMenuStrip)CreateInternal(menuType,
             (Action)(() => counts[0]++), (Action)(() => counts[1]++), (Action)(() => counts[2]++),
-            (Action)(() => counts[3]++), (Action)(() => counts[4]++), (Func<bool>)(() => dark));
+            (Action)(() => counts[3]++), (Action)(() => counts[4]++));
+        using var defaults = new Forms.ContextMenuStrip();
+        foreach (Forms.ToolStripItem item in menu.Items)
+        {
+            if (item is Forms.ToolStripSeparator) defaults.Items.Add(new Forms.ToolStripSeparator());
+            else defaults.Items.Add(item.Text);
+        }
         var commands = menu.Items.OfType<Forms.ToolStripMenuItem>().ToArray();
         Verify(commands.Select(item => item.Text).SequenceEqual(new[] { "显示全部", "隐藏全部", "新建卡片", "卡片设置", "退出" }) &&
-            menu.Items.OfType<Forms.ToolStripSeparator>().Count() == 2, "tray menu preserves all five commands and two separators");
+            menu.Items.Count == 7 && menu.Items[2] is Forms.ToolStripSeparator && menu.Items[5] is Forms.ToolStripSeparator,
+            "tray menu preserves all five commands and separator positions");
+        Verify(menu.RenderMode == defaults.RenderMode && menu.Renderer.GetType() == defaults.Renderer.GetType() &&
+            menu.Font.Equals(defaults.Font) && menu.BackColor == defaults.BackColor && menu.ForeColor == defaults.ForeColor &&
+            menu.Padding == defaults.Padding && menu.MinimumSize == defaults.MinimumSize &&
+            menu.ShowImageMargin == defaults.ShowImageMargin && menu.ShowCheckMargin == defaults.ShowCheckMargin &&
+            menu.AutoClose == defaults.AutoClose && menu.DropShadowEnabled == defaults.DropShadowEnabled,
+            "tray menu retains framework renderer, font, colors, spacing and dismissal defaults");
         var work = Forms.Screen.PrimaryScreen!.WorkingArea;
-        foreach (bool theme in new[] { false, true })
+        foreach (var anchor in new[] { work.Location, new Drawing.Point(work.Right - 1, work.Top),
+            new Drawing.Point(work.Left, work.Bottom - 1), new Drawing.Point(work.Right - 1, work.Bottom - 1) })
         {
-            dark = theme;
-            foreach (var anchor in new[] { work.Location, new Drawing.Point(work.Right - 1, work.Top),
-                new Drawing.Point(work.Left, work.Bottom - 1), new Drawing.Point(work.Right - 1, work.Bottom - 1) })
-            {
-                menu.Show(anchor);
-                Drain(dispatcher, window);
-                Verify(menu.Visible && work.Contains(menu.Bounds), "opened tray menu is constrained to current monitor working area");
-                Verify(menu.BackColor == Drawing.ColorTranslator.FromHtml(theme ? "#202B3C" : "#F7FAFF") &&
-                    menu.AutoClose && menu.DropShadowEnabled, "opened tray menu refreshes theme and retains native dismissal behavior");
-                Verify(commands.All(item => item.Height >= 34 * menu.DeviceDpi / 96d - 1 && item.Width >= 172 * menu.DeviceDpi / 96d - 1),
-                    "opened tray command rows use DPI-scaled readable hit areas");
-                Verify(commands.All(item => item.Bounds.Right <= menu.ClientSize.Width && item.Bounds.Bottom <= menu.ClientSize.Height),
-                    "opened tray menu contains complete command row bounds without clipping");
-                menu.Close();
-            }
+            defaults.Show(anchor);
+            Drain(dispatcher, window);
+            var defaultSize = defaults.Size;
+            defaults.Close();
+            menu.Show(anchor);
+            Drain(dispatcher, window);
+            Verify(menu.Visible && work.Contains(menu.Bounds), "opened tray menu uses framework working-area placement");
+            Verify(menu.Size == defaultSize && menu.Items.Cast<Forms.ToolStripItem>().Zip(defaults.Items.Cast<Forms.ToolStripItem>())
+                .All(pair => pair.First.Bounds == pair.Second.Bounds && pair.First.AutoSize == pair.Second.AutoSize &&
+                    pair.First.Padding == pair.Second.Padding && pair.First.Margin == pair.Second.Margin),
+                "opened tray layout matches an unmodified ContextMenuStrip at the actual DPI");
+            Verify(commands.All(item => item.Bounds.Right <= menu.ClientSize.Width && item.Bounds.Bottom <= menu.ClientSize.Height),
+                "opened tray menu contains complete command row bounds without clipping");
+            menu.Close();
+        }
+        foreach (bool disabled in new[] { false, true })
+        {
             menu.Show(new Drawing.Point(work.Left + 50, work.Top + 50));
-            commands[0].Select();
-            commands[1].Enabled = false;
+            if (disabled) commands[0].Select();
+            commands[1].Enabled = !disabled;
             menu.Refresh();
             Drain(dispatcher, window);
             using (var bitmap = new Drawing.Bitmap(menu.Width, menu.Height))
             {
-                menu.DrawToBitmap(bitmap, menu.ClientRectangle);
-                bitmap.Save(Path.Combine(directory, $"tray-menu-{(theme ? "dark" : "light")}.png"));
-                Verify(bitmap.GetPixel(menu.Width / 2, 2).ToArgb() == menu.BackColor.ToArgb(),
-                    "actual opened WinForms menu bitmap renders its themed background");
-                var selected = commands[0].Bounds;
-                Verify(bitmap.GetPixel(selected.Left + 3, selected.Top + selected.Height / 2).ToArgb() != menu.BackColor.ToArgb(),
-                    "selected tray command renders a distinct rounded hover fill");
+                using var graphics = Drawing.Graphics.FromImage(bitmap);
+                graphics.CopyFromScreen(menu.Location, Drawing.Point.Empty, menu.Size);
+                bitmap.Save(Path.Combine(directory, $"tray-menu-default-{(disabled ? "disabled-selected" : "normal")}.png"));
             }
-            commands[1].PerformClick();
-            Verify(counts.All(count => count == 0), "disabled tray command does not dispatch");
+            if (disabled)
+            {
+                commands[1].PerformClick();
+                Verify(counts.All(count => count == 0), "disabled tray command does not dispatch");
+            }
             commands[1].Enabled = true;
             var dialogKey = menuType.GetMethod("ProcessDialogKey", BindingFlags.Instance | BindingFlags.NonPublic)!;
             dialogKey.Invoke(menu, [Forms.Keys.Escape]);

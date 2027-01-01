@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <RollForward>LatestMajor</RollForward>
     <ApplicationManifest>../../app.manifest</ApplicationManifest>
-    <TodoOutput Condition="'$(TodoOutput)' == ''">../../bin/V61Polish/Release</TodoOutput>
+    <TodoOutput Condition="'$(TodoOutput)' == ''">../../bin/V61TrayDefault/Release</TodoOutput>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Todo">
