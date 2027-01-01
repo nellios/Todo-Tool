@@ -41,6 +41,7 @@ internal static class WpfLoad
 
         var desktopType = typeof(Card).Assembly.GetType("Todo.Desktop", throwOnError: true)!;
         var desktop = (Application)CreateInternal(desktopType, store);
+        cards = (List<Card>)desktopType.GetField("cards", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(desktop)!;
         var windowType = typeof(Card).Assembly.GetType("Todo.CardWindow", throwOnError: true)!;
         var windows = new List<Window>();
         desktop.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
@@ -92,11 +93,10 @@ internal static class WpfLoad
                 var datePicker = Control<DatePicker>(taskWindow, "DateField");
                 var dateFrame = Control<Border>(taskWindow, "DateFieldFrame");
                 Verify(dateFrame.ActualWidth > 180 && datePicker.ActualWidth > 150,
-                    "date field has its own full-width framed row");
+                    "optional date field fills the aligned value column");
                 Console.WriteLine($"Date frame and picker widths: {dateFrame.ActualWidth:F1} / {datePicker.ActualWidth:F1} DIP");
-                var suggested = (DateTime)taskWindow.GetType().GetField("suggestedDue", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(taskWindow)!;
-                Verify(datePicker.SelectedDate == suggested.Date,
-                    "date field displays the suggested date, including midnight rounding, while deadline is off");
+                Verify(datePicker.SelectedDate is null && string.IsNullOrEmpty(datePicker.Text),
+                    "task without deadline opens with an empty optional date");
                 datePicker.IsDropDownOpen = true;
                 Drain(desktop.Dispatcher, taskWindow);
                 var calendarPopup = (Popup?)datePicker.Template.FindName("PART_Popup", datePicker);
@@ -115,6 +115,7 @@ internal static class WpfLoad
 
                 timeWheelPopup.IsOpen = false;
                 VerifyDateTime(taskWindow, cards[1], desktop.Dispatcher, testDirectory);
+                VerifyOptionalDate(taskWindow, cards[1], desktop.Dispatcher, store);
 
                 Invoke(taskWindow, "Cancel", taskWindow, new RoutedEventArgs());
                 Invoke(emptyWindow, "Settings", true);
@@ -177,7 +178,6 @@ internal static class WpfLoad
         var hours = Control<ListBox>(window, "HourWheel");
         var minutes = Control<ListBox>(window, "MinuteWheel");
         var reminder = Control<ComboBox>(window, "Reminder");
-        var enabled = Control<CheckBox>(window, "DeadlineEnabled");
         var field = Control<Border>(window, "TimeFieldFrame");
         foreach (int theme in new[] { 1, 2 })
         {
@@ -235,8 +235,10 @@ internal static class WpfLoad
             Drain(dispatcher, window);
             Render(datePopup.Child, Path.Combine(directory, $"calendar-theme-{theme}.png"));
             date.IsDropDownOpen = false;
-            Invoke(window, "ClearDate", window, new RoutedEventArgs());
-            Verify(enabled.IsChecked == false && reminder.SelectedIndex == 0, "clear removes deadline and reminder");
+            dateText.Text = "";
+            var cleared = new Entry();
+            Verify(Invoke(window, "ReadTask", cleared) is true && cleared.Due is null && cleared.Minutes is null &&
+                date.SelectedDate is null && reminder.SelectedIndex == 0, "clearing date text removes deadline and reminder at commit");
             window.Activate();
             time.Focus();
             Drain(dispatcher, window);
@@ -251,13 +253,14 @@ internal static class WpfLoad
             time.Text = "07:43";
             Verify(!popup.IsOpen && hours.SelectedIndex == 8 && minutes.SelectedIndex == 44,
                 "typing synchronizes both wheels without opening popup");
+            date.SelectedDate = DateTime.Today.AddDays(1);
             time.Text = "25:99";
             Verify(Invoke(window, "ReadTask", new Entry()) is false && !popup.IsOpen,
                 "invalid time reports validation without focus reopening popup");
             time.Text = "07:43";
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Drain(dispatcher, window);
-            Verify(popup.IsOpen && popup.Child.RenderSize == new Size(176, 112), "button opens compact three-row wheel");
+            Verify(popup.IsOpen && popup.Child.RenderSize == new Size(156, 100), "button opens smaller three-row wheel");
             Verify(Math.Abs(hours.ActualWidth - minutes.ActualWidth) < .1, "wheel columns have equal widths");
             Wait(dispatcher, 180);
             var scroll = FindVisual<ScrollViewer>(minutes)!;
@@ -315,9 +318,10 @@ internal static class WpfLoad
                 Math.Abs(FindVisual<ScrollViewer>(minutes)!.VerticalOffset - 44 * rowHeight) < 1,
                 "typing during a snap cancels stale animation before the next wheel change");
             popup.IsOpen = false;
-            Invoke(window, "ClearDate", window, new RoutedEventArgs());
+            dateText.Text = "";
+            Invoke(window, "ReadTask", new Entry());
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Verify(enabled.IsChecked == false, "opening wheel preserves disabled deadline");
+            Verify(date.SelectedDate is null, "opening wheel preserves empty optional date");
             Invoke(window, "Cancel", window, new RoutedEventArgs());
             Verify(!popup.IsOpen && !Control<Grid>(window, "Overlay").IsVisible, "drawer close dismisses popup");
             OpenTaskDrawer(window, card.Items[0]);
@@ -356,6 +360,83 @@ internal static class WpfLoad
         }
         Console.WriteLine("WPF template/property/routed-event checks only; no physical mouse or keyboard automation.");
         Console.WriteLine($"Synthetic WPF renders: {directory}");
+    }
+
+    private static void VerifyOptionalDate(Window window, Card card, Dispatcher dispatcher, Store store)
+    {
+        var date = Control<DatePicker>(window, "DateField");
+        var time = Control<TextBox>(window, "TimeField");
+        var reminder = Control<ComboBox>(window, "Reminder");
+        var name = Control<TextBox>(window, "NameField");
+        var dateText = (DatePickerTextBox)date.Template.FindName("PART_TextBox", date);
+        Verify(window.FindName("ClearDateButton") is null && window.FindName("DeadlineEnabled") is null,
+            "clear button and deadline checkbox are removed from the view");
+        Invoke(window, "Edit", (object)null!);
+        Drain(dispatcher, window);
+        Verify(date.SelectedDate is null && dateText.Text == "" &&
+            ((TextBlock)dateText.Template.FindName("DateHint", dateText)).IsVisible,
+            "new task starts without a date and shows optional date placeholder");
+        name.Text = "空日期合成任务";
+        time.Text = "09:17";
+        reminder.SelectedIndex = 3;
+        var noDate = new Entry();
+        Verify(Invoke(window, "ReadTask", noDate) is true && noDate.Due is null && noDate.Minutes is null &&
+            date.SelectedDate is null && reminder.SelectedIndex == 0,
+            "changing time and reminder without a date never creates deadline or reminder");
+        Invoke(window, "SaveClick", window, new RoutedEventArgs());
+        Verify(card.Items[0].Due is null && card.Items[0].Name == "空日期合成任务" &&
+            store.Load().Single(saved => saved.Name == card.Name).Items[0].Due is null,
+            "saving new optional date task persists no deadline");
+        var existing = new Entry { Name = "已有日期合成任务", Due = new DateTime(2030, 2, 3, 9, 17, 0), Minutes = 15, Sent = true };
+        card.Items.Insert(0, existing);
+        OpenTaskDrawer(window, existing);
+        Drain(dispatcher, window);
+        Verify(date.SelectedDate == existing.Due.Value.Date && time.Text == "09:17" && reminder.SelectedIndex == 3,
+            "editing an existing task restores its date, minute and reminder");
+        name.Text = "已有日期改标题";
+        Invoke(window, "SaveClick", window, new RoutedEventArgs());
+        Verify(existing.Due == new DateTime(2030, 2, 3, 9, 17, 0) && existing.Minutes == 15 && existing.Sent,
+            "saving only title preserves deadline and delivered reminder status");
+        OpenTaskDrawer(window, existing);
+        dateText.Text = "";
+        Invoke(window, "Cancel", window, new RoutedEventArgs());
+        OpenTaskDrawer(window, existing);
+        Drain(dispatcher, window);
+        var afterCancel = new Entry();
+        Verify(Invoke(window, "ReadTask", afterCancel) is true && afterCancel.Due == existing.Due &&
+            existing.Due == new DateTime(2030, 2, 3, 9, 17, 0) && date.SelectedDate == existing.Due.Value.Date && existing.Sent,
+            "canceling date clear leaves saved task unchanged and restores date on reopen");
+        dateText.Text = "2030/4/5";
+        var typed = new Entry();
+        Verify(Invoke(window, "ReadTask", typed) is true && typed.Due == new DateTime(2030, 4, 5, 9, 17, 0) && typed.Minutes == 15,
+            "valid manual date commits without requiring focus loss");
+        dateText.Text = "不是日期";
+        var rejected = new Entry();
+        Verify(Invoke(window, "ReadTask", rejected) is false && rejected.Due is null,
+            "invalid manual date is rejected rather than saving stale selected date");
+        dateText.Text = "2030/4/5";
+        Verify(Invoke(window, "ReadTask", new Entry()) is true, "correcting invalid date restores validation");
+        dateText.Text = "   ";
+        time.Text = "25:99";
+        Invoke(window, "SaveClick", window, new RoutedEventArgs());
+        Verify(existing.Due is null && existing.Minutes is null && !existing.Sent && reminder.SelectedIndex == 0 &&
+            store.Load().Single(saved => saved.Name == card.Name).Items.Single(saved => saved.Name == existing.Name).Due is null,
+            "blank date clears deadline and reminder at save regardless of unused time text");
+        OpenTaskDrawer(window, existing);
+        date.SelectedDate = new DateTime(2030, 6, 7);
+        time.Text = "11:23";
+        reminder.SelectedIndex = 2;
+        Invoke(window, "SaveClick", window, new RoutedEventArgs());
+        Verify(existing.Due == new DateTime(2030, 6, 7, 11, 23, 0) && existing.Minutes == 5,
+            "selecting date automatically enables deadline when saved");
+        OpenTaskDrawer(window, existing);
+        dateText.Text = "2031/8/9";
+        Invoke(window, "Cancel", window, new RoutedEventArgs());
+        OpenTaskDrawer(window, existing);
+        var afterTypedCancel = new Entry();
+        Verify(Invoke(window, "ReadTask", afterTypedCancel) is true && afterTypedCancel.Due == existing.Due &&
+            date.SelectedDate == new DateTime(2030, 6, 7) && existing.Due == new DateTime(2030, 6, 7, 11, 23, 0),
+            "canceling typed date keeps existing deadline unchanged");
     }
 
     private static IEnumerable<T> Visuals<T>(DependencyObject root) where T : DependencyObject

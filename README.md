@@ -6,7 +6,7 @@
 
 GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windows EXE](https://github.com/nellios/Todo-Tool/actions/workflows/dotnet-desktop.yml) 页面点击 **Run workflow**。登录 GitHub，打开成功的运行记录，在 **Artifacts** 下载 `Todo.exe`。这个 Windows 11 x64 单文件版本自带 .NET 桌面运行时，可直接双击运行。
 
-在 Windows 11 x64 上双击 `bin\V61DateFix\Release\Todo.exe`。此隔离目录包含 EXE、DLL、deps.json 和 runtimeconfig.json。应用依赖 .NET Windows Desktop Runtime 9 或兼容的更高主版本，运行时策略为 LatestMajor。本机构建环境为 SDK 9.0.308，已装桌面运行时 9.0.11 和 10.0.10。
+在 Windows 11 x64 上双击 `bin\V61Compact\Release\Todo.exe`。此隔离目录包含 EXE、DLL、deps.json 和 runtimeconfig.json。应用依赖 .NET Windows Desktop Runtime 9 或兼容的更高主版本，运行时策略为 LatestMajor。本机构建环境为 SDK 9.0.308，已装桌面运行时 9.0.11 和 10.0.10。
 
 首次启动显示一张空卡片。每个登录会话只运行一个实例。找不到卡片时双击通知区域的蓝色勾选图标，或右键选择“显示全部”。右键菜单还可隐藏全部、新建卡片、打开最近活动卡片的设置和退出。隐藏期间继续处理提醒。登录启动默认关闭，在卡片设置中显式更改并保存后生效，作用于当前用户。
 
@@ -18,7 +18,7 @@ GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windo
 - 每张卡片可独立选择图标加进度或仅进度。仅进度保留触达区域和无填充轨道，关闭进度后仍能展开。吸边设置支持多卡分组菜单。
 - 输入文字后按回车连续添加，铃铛带入当前草稿。点击任务文字编辑，拖动文字在同一完成状态内排序。删除后点击“撤销”恢复。撤销历史保留至退出，输入草稿随卡片保存。
 - 截止时间使用本地时间。提醒可选到期、提前 5、15、30、60 分钟或关闭。托盘通知由 Windows 控制，退出期间错过的提醒在下次启动时补发。多条到期提醒按约 7 秒间隔发出。预览只显示在抽屉内。
-- 截止未启用时显示默认日期和下一个 5 分钟时刻。时间框只手动输入 HH:mm，只有右侧时钟按钮切换双列滚轴，每分钟精准选择。点击外部关闭滚轴；Esc 先收起滚轴，再次 Esc 关闭抽屉。只编辑标题不会新增截止或重置已送达提醒。
+- 截止日期可选，初始留空；选择或输入合法日期后生效，清空日期后保存会取消截止和提醒。不填日期时，修改时间或提醒不会自动补日期。时间默认显示下一个 5 分钟时刻，只手动输入 HH:mm，只有右侧时钟按钮切换双列滚轴，每分钟精准选择。点击外部关闭滚轴；Esc 先收起滚轴，再次 Esc 关闭抽屉。只编辑标题不会新增截止或重置已送达提醒。
 - 正常数据文件为 `%LOCALAPPDATA%\Todo-Tool\todo.db`。每次任务变更原子写入 SQLite，草稿停止输入约 350 毫秒后保存。存储失败时托盘提示并重试。提醒提交给 Windows 后记录发送状态，异常中断或写入失败可能导致补发。
 
 ## 本地构建
@@ -26,7 +26,7 @@ GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windo
 在项目根目录运行以下 PowerShell 命令。项目使用本机 SDK 和框架引用。
 
 ~~~powershell
-dotnet build Todo.csproj -c Release -p:BaseIntermediateOutputPath=obj/V61DateFix/ -p:OutputPath=bin/V61DateFix/Release/ -p:RestoreSources=. -p:NuGetAudit=false --nologo
+dotnet build Todo.csproj -c Release -p:BaseIntermediateOutputPath=obj/V61Compact/ -p:OutputPath=bin/V61Compact/Release/ -p:RestoreSources=. -p:NuGetAudit=false --nologo
 ~~~
 
 正式入口在 Desktop.cs。CardWindow.xaml 与 CardWindow.xaml.cs 管理主界面，Drawer.cs 管理抽屉，Models.cs 与 Store.cs 负责数据及持久化，Docking.cs、DockLayout.cs、EdgeTab.cs 与 Native.cs 负责桌面层级和贴边。
@@ -35,7 +35,7 @@ dotnet build Todo.csproj -c Release -p:BaseIntermediateOutputPath=obj/V61DateFix
 
 ### V6.1 当前结果
 
-Release 输出为 `bin/V61DateFix/Release/Todo.exe`，使用新的编译与输出目录，保留原有 `bin/V61Date/Release/Todo.exe` 和用户进程。
+Release 输出为 `bin/V61Compact/Release/Todo.exe`，使用新的编译与输出目录，保留原有 `bin/V61Date/Release/Todo.exe`、`bin/V61DateFix/Release/Todo.exe` 和用户进程。紧凑滚轴与可选日期调整基于上次修复 `e04b9fa` 追加，未修改原项目工作区。
 
 隔离分支从 `4aeaff01ca00b4502db37a0c83b5455ede817f58` 开始，先逐文件校验并继承原工作区未提交的 V6.1，单独保存在 `31d82d1`。该继承提交包含原有 11 个修改文件及 `checks/WpfLoad/` 的两份源码；它是既有功能基线，不计作本次日期时间修复。修复涉及 `CardWindow.xaml`、`CardWindow.xaml.cs`、`Drawer.cs`、`checks/WpfLoad/Program.cs`、`checks/WpfLoad/WpfLoad.csproj` 及本文件和 `V6.md`。原目录源码哈希再次核对未变。集成时须保留这份基线，不能把修复单独套在旧 HEAD 上。
 
@@ -47,9 +47,9 @@ STA 冒烟宿主引用实际 Release Todo.dll，以独立 Windows 窗口和临�
 dotnet run --project checks/WpfLoad/WpfLoad.csproj -c Release -p:RestoreSources=. -p:NuGetAudit=false
 ~~~
 
-日期、时间、提醒字段统一为 36 DIP 行高、14 号字体和单层圆角边框。DatePickerTextBox、DatePicker、Calendar、CalendarItem、日期及月份按钮均显式使用本地模板和卡片主题。滚轴为 176 × 112 DIP、两列各 64 DIP、三行窗口；每列只保留一层选中背景。弹层锚定时间字段，优先向左右展开，空间不足时向上避让。
+日期、时间、提醒字段统一为 36 DIP 行高、14 号字体和单层圆角边框。日期与标题同行，用“可选，留空不设截止”占位说明代替清除按钮和设截止开关。DatePickerTextBox、DatePicker、Calendar、CalendarItem、日期及月份按钮均显式使用本地模板和卡片主题。滚轴由 176 × 112 缩至 156 × 100 DIP，宽高分别减小约 11%；两列各 60 DIP、内边距 4 DIP，保留 30 DIP 可点选行高和三行窗口。每列只保留一层选中背景。弹层锚定时间字段，优先向左右展开，空间不足时向上避让。滚轴本来就隐藏细滚动条，本次未改动应用其他滚动条。
 
-实测通过 109 项 STA WPF 模板、属性和程序触发路由事件检查，覆盖实际日历模板、7 个星期标题、42 个日期按钮、月份/年份/十年切换、日期回传、清除、浅深主题、聚焦与 Tab 焦点遍历不展开、手动输入同步、按钮开关、Esc、抽屉关闭、输入校验、滚轮方向、分钟首尾、跨列吸附及动画中手动输入。125% 缩放下使用实际行高修正累积偏移，小时与分钟选中项实测中心均为 45.6 DIP，窗口中心为 45.2 DIP。两主题均以真实 WPF 窗口移至当前工作区四角检查弹层边界及保存/预览按钮无遮挡；另生成浅深主题抽屉、日历和滚轴的 WPF 渲染图并检查。
+实测通过 122 项 STA WPF 模板、属性和程序触发路由事件检查，覆盖实际日历模板、7 个星期标题、42 个日期按钮、月份/年份/十年切换、日期回传、浅深主题、聚焦与 Tab 焦点遍历不展开、手动输入同步、按钮开关、Esc、抽屉关闭、输入校验、滚轮方向、分钟首尾、跨列吸附及动画中手动输入。新增空日期保存、选日期自动生效、未失焦日期文本提交、无日期无提醒、清空后保存、已有日期恢复、仅改标题保留已送达状态、取消后再保存不残留草稿日期和临时 SQLite 持久化检查。125% 缩放下使用实际行高修正累积偏移，小时与分钟选中项实测中心均为 45.6 DIP，窗口中心为 45.2 DIP。两主题均以真实 WPF 窗口移至当前工作区四角检查弹层边界及保存/预览按钮无遮挡；另生成浅深主题抽屉、日历和滚轴的 WPF 渲染图并检查。
 
 上述宿主只构造 Desktop 并运行 Dispatcher，不调用正式 Main 或 Application.Run，因此不执行托盘初始化或提醒时钟。数据仅写入随机临时 SQLite。模板加载、属性、焦点遍历和程序触发事件不等同于真实鼠标键盘操作。本会话未提供 Kettu `computer_*` 工具，真实点击时间框/时钟、点击外部关闭及原生弹层自动关闭后按钮是否重开、物理 Tab/输入/Esc、鼠标拖动/捕获与吸附手感、多实体屏幕 DPI 切换仍未实测。
 

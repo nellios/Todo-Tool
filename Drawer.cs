@@ -15,7 +15,6 @@ public partial class CardWindow
     private bool taskDrawer;
     private bool configuringTask;
     private bool configuringWheel;
-    private bool taskDeadlineEnabled;
     private bool wheelDragPending;
     private bool wheelDragging;
     private bool suppressWheelToggle;
@@ -83,11 +82,10 @@ public partial class CardWindow
         editing = item;
         invalidDate = false;
         suggestedDue = item?.Due ?? TaskDeadline.NextFiveMinute(DateTime.Now);
-        taskDeadlineEnabled = item?.Due != null;
         configuringTask = true;
-        DateField.SelectedDate = item?.Due?.Date ?? suggestedDue.Date;
+        DateField.SelectedDate = item?.Due?.Date;
+        DateField.Text = item?.Due?.ToString("d", DateField.Language.GetSpecificCulture()) ?? "";
         DateField.DisplayDate = item?.Due?.Date ?? suggestedDue.Date;
-        DeadlineEnabled.IsChecked = taskDeadlineEnabled;
         TimeField.Text = item?.Due?.ToString("HH:mm") ?? suggestedDue.ToString("HH:mm");
         TimeField.IsEnabled = true;
         Reminder.IsEnabled = true;
@@ -138,75 +136,16 @@ public partial class CardWindow
         ScheduleFold();
     }
 
-    private void ClearDate(object sender, RoutedEventArgs args)
-    {
-        ClearDeadline();
-    }
-
-    private void ClearDeadline()
-    {
-        configuringTask = true;
-        taskDeadlineEnabled = false;
-        DateField.SelectedDate = suggestedDue.Date;
-        DateField.DisplayDate = suggestedDue.Date;
-        DeadlineEnabled.IsChecked = false;
-        Reminder.SelectedIndex = 0;
-        configuringTask = false;
-        invalidDate = false;
-        Error.Text = "";
-    }
-
     private void DateChanged(object? sender, SelectionChangedEventArgs args)
     {
         if (configuringTask) return;
         invalidDate = false;
-        if (DateField.SelectedDate is not DateTime date)
-        {
-            ClearDeadline();
-            return;
-        }
-        taskDeadlineEnabled = true;
-        DateField.DisplayDate = date;
-        configuringTask = true;
-        DeadlineEnabled.IsChecked = true;
-        configuringTask = false;
-    }
-
-    private void DeadlineToggle(object sender, RoutedEventArgs args)
-    {
-        if (configuringTask) return;
-        if (DeadlineEnabled.IsChecked != true)
-        {
-            ClearDeadline();
-            return;
-        }
-        taskDeadlineEnabled = true;
-        if (DateField.SelectedDate is null)
-            DateField.SelectedDate = suggestedDue.Date;
-        DateField.DisplayDate = DateField.SelectedDate ?? suggestedDue.Date;
-    }
-
-    private void ActivateDeadline()
-    {
-        if (taskDeadlineEnabled) return;
-        taskDeadlineEnabled = true;
-        if (DateField.SelectedDate is null)
-            DateField.SelectedDate = suggestedDue.Date;
-        DateField.DisplayDate = DateField.SelectedDate ?? suggestedDue.Date;
-        configuringTask = true;
-        DeadlineEnabled.IsChecked = true;
-        configuringTask = false;
-    }
-
-    private void ReminderChanged(object sender, SelectionChangedEventArgs args)
-    {
-        if (!configuringTask && Reminder.SelectedIndex > 0) ActivateDeadline();
+        if (DateField.SelectedDate is DateTime date) DateField.DisplayDate = date;
     }
 
     private void TimeFieldChanged(object sender, TextChangedEventArgs args)
     {
         if (configuringTask) return;
-        ActivateDeadline();
         if (TaskDeadline.TryParseTime(TimeField.Text, out var time))
         {
             configuringWheel = true;
@@ -358,7 +297,6 @@ public partial class CardWindow
         configuringTask = true;
         TimeField.Text = time.ToString("HH:mm", CultureInfo.InvariantCulture);
         configuringTask = false;
-        ActivateDeadline();
     }
 
     private void CenterWheel(ListBox wheel)
@@ -428,13 +366,33 @@ public partial class CardWindow
 
     private bool ReadTask(Entry item)
     {
+        string dateText = (DateField.Template.FindName("PART_TextBox", DateField) as DatePickerTextBox)?.Text ?? DateField.Text;
+        configuringTask = true;
+        invalidDate = false;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(dateText))
+            {
+                DateField.SelectedDate = null;
+                DateField.Text = "";
+            }
+            else
+            {
+                DateField.ClearValue(DatePicker.TextProperty);
+                DateField.Text = dateText.Trim();
+            }
+        }
+        finally
+        {
+            configuringTask = false;
+        }
         DateTime? due = null;
         if (invalidDate)
         {
             Error.Text = "请选择有效日期或清除日期";
             return false;
         }
-        if (taskDeadlineEnabled)
+        if (DateField.SelectedDate is DateTime date)
         {
             if (!TaskDeadline.TryParseTime(TimeField.Text, out var time))
             {
@@ -442,7 +400,6 @@ public partial class CardWindow
                 TimeField.Focus();
                 return false;
             }
-            DateTime date = DateField.SelectedDate ?? suggestedDue.Date;
             DateTime scheduled = TaskDeadline.Compose(date, suggestedDue, time);
             due = scheduled;
             if (TimeZoneInfo.Local.IsInvalidTime(scheduled))
@@ -453,6 +410,7 @@ public partial class CardWindow
         }
         int reminderIndex = Math.Clamp(Reminder.SelectedIndex, 0, Offsets.Length - 1);
         item.Update(NameField.Text, due, due is null ? null : Offsets[reminderIndex]);
+        if (due is null) Reminder.SelectedIndex = 0;
         return true;
     }
 
@@ -463,7 +421,7 @@ public partial class CardWindow
         if (!ReadTask(item)) return;
         string timing = item.Due is DateTime due
             ? item.Timing()
-            : $"未设置截止 · 默认 {suggestedDue:MM-dd HH:mm}";
+            : "未设置截止";
         Sample.Text = $"{Model.Name}\n{item.Name}　{timing}";
         FormScroll.ScrollToBottom();
     }

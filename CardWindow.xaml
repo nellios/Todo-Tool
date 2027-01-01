@@ -95,7 +95,15 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="DatePickerTextBox">
-                        <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                        <Grid>
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="DateHint" Text="可选，留空不设截止" Margin="{TemplateBinding Padding}"
+                                       Foreground="{DynamicResource Muted}" FontSize="12" VerticalAlignment="Center"
+                                       IsHitTestVisible="False" Visibility="Collapsed"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value=""><Setter TargetName="DateHint" Property="Visibility" Value="Visible"/></Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -512,23 +520,16 @@
                         <StackPanel Margin="0,0,4,0">
                             <DockPanel><TextBlock Style="{StaticResource Label}" Text="名称"/><TextBox x:Name="NameField" MaxLength="60"/></DockPanel>
                             <StackPanel x:Name="TaskFields">
-                                <StackPanel Margin="0,9,0,0">
-                                    <DockPanel>
+                                <DockPanel Margin="0,9,0,0">
                                     <StackPanel Style="{StaticResource LabelRow}">
                                         <TextBlock Style="{StaticResource LabelText}" FontFamily="{StaticResource Symbols}" Text="&#xE787;" Foreground="{DynamicResource Tone}" Margin="0,0,5,0"/>
                                         <TextBlock Style="{StaticResource LabelText}" Text="截止日期"/>
                                     </StackPanel>
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Button x:Name="ClearDateButton" Content="清除" Click="ClearDate" Padding="8,4"/>
-                                            <CheckBox x:Name="DeadlineEnabled" Content="设截止" Checked="DeadlineToggle"
-                                                      Unchecked="DeadlineToggle" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <Border x:Name="DateFieldFrame" Margin="80,6,0,0">
+                                    <Border x:Name="DateFieldFrame">
                                         <DatePicker x:Name="DateField" Style="{StaticResource TaskDate}"
-                                                    Language="zh-CN" SelectedDateChanged="DateChanged"/>
+                                                    Language="zh-CN" ToolTip="可选；清空日期可取消截止" SelectedDateChanged="DateChanged"/>
                                     </Border>
-                                </StackPanel>
+                                </DockPanel>
                                 <DockPanel Margin="0,10,0,0">
                                     <StackPanel Style="{StaticResource LabelRow}">
                                         <TextBlock Style="{StaticResource LabelText}" FontFamily="{StaticResource Symbols}" Text="&#xE917;" Foreground="{DynamicResource Tone}" Margin="0,0,5,0"/>
@@ -559,15 +560,15 @@
                                 <Popup x:Name="TimeWheelPopup" PlacementTarget="{Binding ElementName=TimeFieldFrame}"
                                        Placement="Custom"
                                        StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" Closed="TimeWheelClosed">
-                                    <Border Width="176" Height="112" Background="{DynamicResource Sheet}" PreviewKeyDown="TimeWheelKey"
+                                    <Border Width="156" Height="100" Background="{DynamicResource Sheet}" PreviewKeyDown="TimeWheelKey"
                                             BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="13"
-                                            Padding="10">
+                                            Padding="4">
                                         <Grid x:Name="TimeWheelPanel" ClipToBounds="True">
                                     <Grid.OpacityMask><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                         <GradientStop Color="Transparent" Offset="0"/><GradientStop Color="Black" Offset="0.33"/>
                                         <GradientStop Color="Black" Offset="0.67"/><GradientStop Color="Transparent" Offset="1"/>
                                     </LinearGradientBrush></Grid.OpacityMask>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="60"/><ColumnDefinition/><ColumnDefinition Width="60"/></Grid.ColumnDefinitions>
                                     <ListBox x:Name="HourWheel" Grid.Column="0" Style="{StaticResource TimeWheel}"
                                              PreviewMouseWheel="WheelMouseWheel" PreviewMouseLeftButtonDown="WheelMouseDown"
                                              PreviewMouseMove="WheelMouseMove" PreviewMouseLeftButtonUp="WheelMouseUp" SelectionChanged="WheelChanged"/>
@@ -585,7 +586,7 @@
                                         <TextBlock Style="{StaticResource LabelText}" FontFamily="{StaticResource Symbols}" Text="&#xEA8F;" Foreground="{DynamicResource Tone}" Margin="0,0,5,0"/>
                                         <TextBlock Style="{StaticResource LabelText}" Text="提醒"/>
                                     </StackPanel>
-                                    <ComboBox x:Name="Reminder" Height="36" FontSize="14" SelectionChanged="ReminderChanged"/>
+                                    <ComboBox x:Name="Reminder" Height="36" FontSize="14"/>
                                 </DockPanel>
                                 <Button x:Name="PreviewReminderButton" HorizontalAlignment="Left" Foreground="{DynamicResource Tone}" Click="PreviewClick" Margin="0,7,0,3">
                                     <StackPanel Orientation="Horizontal">
