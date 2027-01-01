@@ -1,3 +1,5 @@
+global using System.Globalization;
+
 global using System;
 global using System.Collections.Generic;
 global using System.Linq;
@@ -10,6 +12,30 @@ global using System.Windows.Threading;
 namespace Todo;
 
 public enum Edge { None, Left, Right, Top }
+
+public enum DockTabStyle { IconAndProgress, ProgressOnly }
+
+public static class TaskDeadline
+{
+    public static bool TryParseTime(string? value, out TimeOnly time) =>
+        TimeOnly.TryParseExact(value?.Trim() ?? "", ["H:mm", "HH:mm"], CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out time);
+
+    public static DateTime NextFiveMinute(DateTime value)
+    {
+        int next = (value.Hour * 60 + value.Minute) / 5 * 5 + 5;
+        return value.Date.AddMinutes(next);
+    }
+
+    public static TimeOnly? FromWheel(int hour, int minute) =>
+        hour is >= 0 and < 24 && minute is >= 0 and < 60 ? new TimeOnly(hour, minute) : null;
+
+    public static DateTime? Compose(bool enabled, DateTime? date, DateTime suggested, TimeOnly time) =>
+        enabled ? Compose(date, suggested, time) : null;
+
+    public static DateTime Compose(DateTime? date, DateTime suggested, TimeOnly time) =>
+        (date ?? suggested.Date).Date + time.ToTimeSpan();
+}
 
 public sealed class Entry
 {
@@ -64,6 +90,7 @@ public sealed class Card
     public bool Pinned { get; set; } = true;
     public bool AutoHide { get; set; } = true;
     public bool ShowProgress { get; set; } = true;
+    public DockTabStyle EdgeStyle { get; set; }
     public bool Expanded { get; set; }
     public int? Left { get; set; }
     public int? Top { get; set; }
@@ -89,5 +116,16 @@ public sealed class Card
         int index = Items.IndexOf(target);
         if (index >= 0 && source.Done == target.Done && Items.Remove(source))
             Items.Insert(index, source);
+    }
+}
+
+public readonly record struct DockTabPresentation(bool ShowCapsule, bool ShowIcon, bool ShowTrack)
+{
+    public static DockTabPresentation Overflow => new(true, false, false);
+
+    public static DockTabPresentation For(Card card)
+    {
+        bool progressOnly = card.EdgeStyle == DockTabStyle.ProgressOnly;
+        return new(!progressOnly, !progressOnly, progressOnly || card.ShowProgress);
     }
 }

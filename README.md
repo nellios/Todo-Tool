@@ -6,7 +6,7 @@
 
 GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windows EXE](https://github.com/nellios/Todo-Tool/actions/workflows/dotnet-desktop.yml) 页面点击 **Run workflow**。登录 GitHub，打开成功的运行记录，在 **Artifacts** 下载 `Todo.exe`。这个 Windows 11 x64 单文件版本自带 .NET 桌面运行时，可直接双击运行。
 
-在 Windows 11 x64 上双击 `bin\Release\net9.0-windows\Todo.exe`。请保留同目录的 DLL、deps.json 和 runtimeconfig.json。应用依赖 .NET Windows Desktop Runtime 9 或兼容的更高主版本，运行时策略为 LatestMajor。本机构建环境为 SDK 9.0.308，已装桌面运行时 9.0.11 和 10.0.10。
+在 Windows 11 x64 上双击 `bin\V61Date\Release\Todo.exe`。此隔离目录包含 EXE、DLL、deps.json 和 runtimeconfig.json。应用依赖 .NET Windows Desktop Runtime 9 或兼容的更高主版本，运行时策略为 LatestMajor。本机构建环境为 SDK 9.0.308，已装桌面运行时 9.0.11 和 10.0.10。
 
 首次启动显示一张空卡片。每个登录会话只运行一个实例。找不到卡片时双击通知区域的蓝色勾选图标，或右键选择“显示全部”。右键菜单还可隐藏全部、新建卡片、打开最近活动卡片的设置和退出。隐藏期间继续处理提醒。登录启动默认关闭，在卡片设置中显式更改并保存后生效，作用于当前用户。
 
@@ -15,8 +15,10 @@ GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windo
 - 拖标题移动，拖窗口边框缩放。顶部新窗口图标新建卡片，图钉切换层级，省略号打开设置。底部模式按钮也可切换层级。
 - 将卡片拖至显示器工作区左、右或上边，移开后约半秒收起。移入胶囊约 150 毫秒或点击展开。拖离边缘解除吸附。关闭进度后仍可通过胶囊展开。编辑、输入草稿和菜单操作会暂缓收起。
 - 同边拥挤时，胶囊沿边至少保留 52 DIP。点击“+数量”可滚动选择放不下的卡片，同名卡片用序号区分。悬浮置顶和仅桌面各用自己的入口。拖离或关闭自动隐藏后，空出的位置会自动分给剩余卡片。
+- 每张卡片可独立选择图标加进度或仅进度。仅进度保留触达区域和无填充轨道，关闭进度后仍能展开。吸边设置支持多卡分组菜单。
 - 输入文字后按回车连续添加，铃铛带入当前草稿。点击任务文字编辑，拖动文字在同一完成状态内排序。删除后点击“撤销”恢复。撤销历史保留至退出，输入草稿随卡片保存。
 - 截止时间使用本地时间。提醒可选到期、提前 5、15、30、60 分钟或关闭。托盘通知由 Windows 控制，退出期间错过的提醒在下次启动时补发。多条到期提醒按约 7 秒间隔发出。预览只显示在抽屉内。
+- 截止未启用时显示默认日期和下一个 5 分钟时刻。点击时间字段打开双列滚轴，每分钟精准选择。只编辑标题不会新增截止或重置已送达提醒。
 - 正常数据文件为 `%LOCALAPPDATA%\Todo-Tool\todo.db`。每次任务变更原子写入 SQLite，草稿停止输入约 350 毫秒后保存。存储失败时托盘提示并重试。提醒提交给 Windows 后记录发送状态，异常中断或写入失败可能导致补发。
 
 ## 本地构建
@@ -24,12 +26,26 @@ GitHub Actions 在推送到 `main` 后自动打包，也可以在 [Package Windo
 在项目根目录运行以下 PowerShell 命令。项目使用本机 SDK 和框架引用。
 
 ~~~powershell
-dotnet build Todo.csproj -c Release -p:RestoreSources=. -p:NuGetAudit=false --nologo
+dotnet build Todo.csproj -c Release -p:BaseIntermediateOutputPath=obj/V61Date/ -p:OutputPath=bin/V61Date/Release/ -p:RestoreSources=. -p:NuGetAudit=false --nologo
 ~~~
 
 正式入口在 Desktop.cs。CardWindow.xaml 与 CardWindow.xaml.cs 管理主界面，Drawer.cs 管理抽屉，Models.cs 与 Store.cs 负责数据及持久化，Docking.cs、DockLayout.cs、EdgeTab.cs 与 Native.cs 负责桌面层级和贴边。
 
 ## 验证与交接
+
+### V6.1 当前结果
+
+Release 输出为 `bin/V61Date/Release/Todo.exe`。旧实例占用了此前的 Release EXE，本次未停止该进程，改用独立编译与输出目录。
+
+DockCheck 实际通过 576 组模拟布局及 22 项功能和持久化检查，包含旧卡样式默认值、溢出入口独立胶囊呈现、普通仅进度仍无胶囊、滚轴分钟精度、手动时间解析、默认舍入与跨午夜、空截止不保存、取消状态、提醒去重和 SQLite 重开。检查断言的是 WPF 绘制状态输入，没有声称渲染过实际 WPF 像素。
+
+STA 冒烟宿主引用实际 Release Todo.dll，以独立 Windows 窗口和临时 SQLite 加载空卡、含完成与未完成任务的卡片、截止提醒抽屉、滚轴、日期日历和设置抽屉。
+
+~~~powershell
+dotnet run --project checks/WpfLoad/WpfLoad.csproj -c Release -p:RestoreSources=. -p:NuGetAudit=false
+~~~
+
+实测通过 19 项 WPF 窗口和懒加载模板初始化检查。日期字段独占行，边框和日期文本宽度分别为 238.4 和 235.2 DIP；小时和分钟滚轴以时间输入框为锚点，在带阴影的可消失 Popup 内显示。未启动 Todo.exe 正式入口、托盘通知或真实数据库。日历和滚轴深浅主题的视觉及真实鼠标拖动手感仍需在空闲桌面实机验收。
 
 在项目根目录运行贴边布局回归。检查程序直接编译布局源码，使用合成卡片和模拟工作区，覆盖左、右、上三边，100%、125%、150%、200% 缩放，稀疏、容量临界值、30 和 80 张卡片。检查最小命中尺寸、边界、间距、分层、逐卡归属和缩减后的恢复。
 

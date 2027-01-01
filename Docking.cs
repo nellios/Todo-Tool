@@ -181,7 +181,7 @@ public partial class CardWindow
     private void EnsureTab()
     {
         if (tab != null) return;
-        tab = new EdgeTab();
+        tab = new EdgeTab(DockTabPresentation.For(Model), dark);
         Native.Hook(tab, () => Model.Pinned, desktop.QueueLayout);
         tab.MouseEnter += (_, _) => openDelay.Start();
         tab.MouseLeave += (_, _) => openDelay.Stop();

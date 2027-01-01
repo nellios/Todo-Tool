@@ -1,4 +1,5 @@
 using System.Windows.Media.Animation;
+using System.Windows.Automation;
 
 namespace Todo;
 
@@ -52,6 +53,7 @@ public partial class CardWindow : Window
         Resources["Line"] = BrushOf(dark ? "#34DFE8FF" : "#24415D82");
         Resources["Field"] = BrushOf(dark ? "#A6374357" : "#BDFFFFFF");
         Resources["Sheet"] = BrushOf(dark ? "#202B3C" : "#F7FAFF");
+        Resources["SheetColor"] = ColorOf(dark ? "#202B3C" : "#F7FAFF");
         Resources["Danger"] = BrushOf(dark ? "#FF989E" : "#B53243");
         Resources["Tint"] = new SolidColorBrush(tone) { Opacity = .13 };
         Surface.Background = new SolidColorBrush(ColorOf(dark ? "#182337" : "#F6FAFF"))
@@ -89,19 +91,15 @@ public partial class CardWindow : Window
     private FrameworkElement BuildRow(Entry item)
     {
         var panel = new DockPanel { LastChildFill = true };
-        var circle = new Border
+        var check = new CheckBox
         {
-            Width = 19, Height = 19, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1.4),
-            BorderBrush = item.Done ? Tone : BrushOf("#899DB9"), Background = item.Done ? Tone : Brushes.Transparent
+            IsChecked = item.Done,
+            Style = (Style)Resources["TaskCheck"],
+            ToolTip = item.Done ? "恢复" : "完成",
+            Margin = new Thickness(2, 3, 5, 3)
         };
-        if (item.Done) circle.Child = new TextBlock
-        {
-            Text = "\uE73E", FontFamily = (FontFamily)Resources["Symbols"], FontSize = 12,
-            Foreground = dark ? Brushes.Black : Brushes.White,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-        };
-        var check = new Button { Content = circle, ToolTip = item.Done ? "恢复" : "完成", Padding = new Thickness(2, 6, 6, 6) };
-        check.Click += (_, _) => { item.Done = !item.Done; Changed(); };
+        AutomationProperties.SetName(check, item.Done ? "恢复" : "完成");
+        check.Click += (_, _) => { item.Done = check.IsChecked == true; Changed(); };
         panel.Children.Add(check);
         var star = new Button
         {

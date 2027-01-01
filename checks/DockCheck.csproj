@@ -4,8 +4,9 @@
     <TargetFramework>net9.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../DockLayout.cs;../Models.cs;../Native.cs" />
+    <Compile Include="Program.cs;../DockLayout.cs;../Models.cs;../Native.cs;../Store.cs" />
   </ItemGroup>
 </Project>
